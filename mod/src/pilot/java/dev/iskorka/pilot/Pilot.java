@@ -101,7 +101,7 @@ public final class Pilot implements ClientModInitializer {
 			}
 			case "create" -> {
 				var settings = new LevelSettings(str(m, "name"), GameType.byName(str(m, "mode")), LevelSettings.DifficultySettings.DEFAULT, false, WorldDataConfiguration.DEFAULT);
-				mc.createWorldOpenFlows().createFreshLevel(str(m, "name"), settings, new WorldOptions(m.get("seed").getAsLong(), true, false), WorldPresets::createNormalWorldDimensions, new TitleScreen());
+				mc.createWorldOpenFlows().createFreshLevel(m.has("folder") ? str(m, "folder") : str(m, "name"), settings, new WorldOptions(m.get("seed").getAsLong(), true, false), WorldPresets::createNormalWorldDimensions, new TitleScreen());
 			}
 			case "open" -> mc.createWorldOpenFlows().openWorld(str(m, "name"), () -> say("-\tмир не открыт"));
 			case "connect" -> ConnectScreen.startConnecting(new TitleScreen(), mc, ServerAddress.parseString(str(m, "host")), new ServerData("test", str(m, "host"), ServerData.Type.OTHER), false, null);

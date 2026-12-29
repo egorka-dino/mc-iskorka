@@ -30,7 +30,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Мост как дочерний процесс игры. Первый раз ставит ему Python в папку игры (iskorka/), дальше только запускает.
- * Один мир — один процесс: разговор и память о просьбах в другой мир не переходят. Если игра упадёт, мост закроется сам,
+ * Один мир — один процесс: разговор в другой мир не переходит, а долгая память у каждого места в своём файле. Если игра упадёт, мост закроется сам,
  * потому что закроется его стандартный ввод.
  */
 final class BridgeProcess {
@@ -39,7 +39,7 @@ final class BridgeProcess {
 	private static final Map<String, String> UV = Map.of(
 		"aarch64", "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
 		"x86_64", "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45");
-	private static final List<String> SOURCES = List.of("__init__.py", "__main__.py", "app.py", "codex.py", "prompts.json", "prompts.py", "thinker.py", "tools.json", "tools.py", "voice.py");
+	private static final List<String> SOURCES = List.of("__init__.py", "__main__.py", "app.py", "codex.py", "diary.py", "memory.py", "prompts.json", "prompts.py", "thinker.py", "tools.json", "tools.py", "voice.py", "words.py");
 	private static final int QUICK_FAILS = 3;
 
 	static final String NO_CODEX = "Не найдена программа Codex. Открой Терминал, установи её командой «brew install --cask codex» (или по инструкции на developers.openai.com/codex/cli), затем выполни «codex login» и войди в ChatGPT. После этого включи Искорку ещё раз.";
@@ -48,14 +48,18 @@ final class BridgeProcess {
 	private final Path run = home.resolve("run");
 	/** Две игры из одной папки не должны перехватывать мост друг у друга. */
 	private final Path link = run.resolve("bridge-" + ProcessHandle.current().pid() + ".json");
+	private final Path memory;
+	private final String title;
 	private final Consumer<String> progress;
 	private final Consumer<String> failed;
 	private volatile boolean stopped;
 	private volatile Process process;
 	private Thread thread;
 
-	/** progress — что происходит сейчас, пустая строка — готово; failed — почему не вышло и что сделать. */
-	BridgeProcess(Consumer<String> progress, Consumer<String> failed) {
+	/** memory — файл долгой памяти, null — помнить только до выхода; progress — что происходит сейчас, пустая строка — готово; failed — почему не вышло и что сделать. */
+	BridgeProcess(Path memory, String title, Consumer<String> progress, Consumer<String> failed) {
+		this.memory = memory;
+		this.title = title;
 		this.progress = progress;
 		this.failed = failed;
 	}
@@ -131,7 +135,8 @@ final class BridgeProcess {
 		List<String> cmd = new ArrayList<>(List.of(python.toString(), "-m", "iskorka", "--run-dir", run.toString(), "--link-file", link.toString(), "--with-parent"));
 		Options o = Options.get();
 		cmd.addAll(List.of("--pitch", o.text("voice_pitch"), "--idle-seconds", o.text("silence_seconds"), "--limit-percent", o.text("limit_percent"),
-			"--fast-model", o.text("model_fast"), "--master-model", o.text("model_master"), "--max-blocks", o.text("max_build_blocks")));
+			"--fast-model", o.text("model_fast"), "--master-model", o.text("model_master"), "--max-blocks", o.text("max_build_blocks"), "--history-lines", o.text("history_lines")));
+		if (memory != null) cmd.addAll(List.of("--memory-file", memory.toString(), "--memory-title=" + title));
 		if (fake != null) cmd.addAll(List.of("--codex-cmd", fake));
 		else cmd.addAll(List.of("--codex", codex.toString()));
 		File log = FabricLoader.getInstance().getGameDir().resolve("logs/iskorka-bridge.log").toFile();

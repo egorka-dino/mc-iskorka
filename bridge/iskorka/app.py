@@ -20,7 +20,9 @@ from websockets.exceptions import ConnectionClosed
 
 from . import prompts, tools
 from .codex import CodexClient, CodexError, server_command
-from .thinker import FAST_MODEL, MASTER_MODEL, Refused, Thinker
+from .diary import Diary
+from .memory import Memory
+from .thinker import FAST_MODEL, LINES, MASTER_MODEL, Refused, Thinker
 from .voice import PITCH, Voice, new_thread, peak
 
 log = logging.getLogger("bridge")
@@ -32,7 +34,10 @@ ROLES = ("client", "server") + (("test",) if os.environ.get("ISKORKA_TEST") == "
 
 
 class Bridge:
-    def __init__(self, run_dir, codex_command=None, idle_close=IDLE_CLOSE, link_file=None, limit=LIMIT, pitch=PITCH, **thinking):
+    def __init__(self, run_dir, codex_command=None, idle_close=IDLE_CLOSE, link_file=None, limit=LIMIT, pitch=PITCH, memory=None, lines=LINES, **thinking):
+        self.diary, self.lines = Diary(memory or Memory()), lines
+        self.place = None           # где хозяин был при последнем ответе игры
+        self.clean_voice = False    # в открытой связи ещё звучало то, что велено забыть
         self.limit, self.pitch, self.thinking = limit, pitch, thinking
         self.run = Path(run_dir)
         self.link_file = Path(link_file) if link_file else self.run / "bridge.json"
@@ -84,6 +89,7 @@ class Bridge:
                 worker.cancel()
                 ticker.cancel()
                 await self.close_voice()
+                self.diary.flush()
                 if self.codex:
                     await self.codex.stop()
                 path.unlink(missing_ok=True)
@@ -129,7 +135,7 @@ class Bridge:
                 await codex.stop()
                 raise
             self.codex = codex
-            self.thinker = Thinker(codex, self.game_tool, self._set_stage, abilities=self.abilities, clock=self.clock, **self.thinking)
+            self.thinker = Thinker(codex, self.game_tool, self._set_stage, abilities=self.abilities, clock=self.clock, memory=self.diary.tool, lines=self.lines, **self.thinking)
             codex.on_tool = self.thinker.on_tool
             self.limits_at = time.monotonic()
             await self._prepare_spare()
@@ -186,6 +192,8 @@ class Bridge:
             self._push_state()
             if role == "client" and self.problem:
                 self.post("client", type="problem", text=self.problem)
+            if role == "client":
+                self._memory_warning()
             async for raw in ws:
                 if isinstance(raw, bytes):
                     if role == "client" and self.talking:
@@ -232,6 +240,11 @@ class Bridge:
         except ConnectionClosed:
             pass
 
+    def _memory_warning(self):
+        if text := self.diary.store.warning:
+            self.diary.store.warning = ""
+            self.notice(text)
+
     def notice(self, text):
         log.info("сообщение хозяину: %s", text)
         self.post("client", type="notice", text=text)
@@ -272,16 +285,23 @@ class Bridge:
             self.pending.pop(i, None)
 
     async def game_tool(self, name, args, request):
+        if name == "confirm_loss" and self.diary.recalled():
+            return "НЕ выполнено: согласие должно быть в нынешних словах хозяина, а не в памяти. Спроси его ещё раз", False
         origin = args.get("origin") if name == "build" else None
         if isinstance(origin, list) and len(origin) == 3:
             self.post("client", type="focus", pos=origin)
         try:
-            return await self._ask_server(120, type="tool", name=name, args=args, request=request)
+            text, ok = await self._ask_server(120, type="tool", name=name, args=args, request=request)
+            self.diary.result(request, name, args, text, ok, self.place)
+            return text, ok
         finally:
             if origin:
                 self.post("client", type="focus")
 
     def _server_result(self, m):
+        self.place = m.get("place") or self.place
+        if m.get("undone"):
+            self.diary.undone(m["undone"], bool(m.get("whole")))
         f = self.pending.get(m["id"])
         if f and not f.done():
             f.set_result((m["text"], m["ok"]))
@@ -325,6 +345,8 @@ class Bridge:
             self._push_state()
             quiet = now - max(self.last_activity, self.speaking_until)
             limit = BUSY_KEEP if self.busy else self.idle_close
+            if self.clean_voice and not self.busy:
+                limit = 4  # успеть договорить «забыла»
             if self.voice and self.voice.ready and not self.talking and quiet > limit:
                 await self.close_voice()
 
@@ -338,7 +360,12 @@ class Bridge:
         self.press = bytearray()
         self.post("client", type="stop_audio")
         self._push_state()
-        return self.ensure_voice()
+        return self._listen()
+
+    async def _listen(self):
+        if self.clean_voice:
+            await self.close_voice()
+        await self.ensure_voice()
 
     def _mic(self, pcm):
         if self.voice and self.voice.track:
@@ -371,7 +398,7 @@ class Bridge:
             voice = self.voice = Voice(self.codex, self._voice_event, self.pitch)
             try:
                 spare, self.spare = self.spare, None
-                await voice.open(self.history[-8:], spare, prompts.voice(self.abilities))
+                await voice.open(self.history[-self.lines:], spare, prompts.voice(self.abilities))
             except Exception:
                 self.voice, self.released_at = None, None
                 await voice.close()
@@ -384,6 +411,8 @@ class Bridge:
     async def close_voice(self):
         async with self.voice_lock:
             v, self.voice = self.voice, None
+            self.clean_voice = False
+            self.diary.flush()
             if not v:
                 return
             seconds = time.monotonic() - v.opened_at if v.opened_at else 0
@@ -412,6 +441,7 @@ class Bridge:
             self.post("client", type="heard", text=text)
             if final:
                 log.info("хозяин: %s", text)
+                self.diary.heard(text, self.busy)
                 self.history.append(("user", text))
         elif kind == "said":
             text, final = value
@@ -424,10 +454,12 @@ class Bridge:
                 self.post("client", type="subtitle", text=text)
             if final:
                 log.info("Искорка: %s", text)
+                self.diary.said(text, self.busy)
                 self.history.append(("assistant", text))
                 self.post("client", type="chat", text=text)
         elif kind == "task":
             log.info("делегировано: %s", value)
+            self.diary.handed_over(value)
             self.queue.put_nowait((value, "voice"))
         elif kind == "closed":
             log.info("realtime закрыт: %s", value)
@@ -448,25 +480,33 @@ class Bridge:
                 context, there = await self._ask_server(10, type="context")
                 if not there:
                     raise Refused(context)
+                self.diary.begin(request, text, self.place)
                 answer = await self.thinker.ask(text, context, request)
             except Exception as e:
                 if not isinstance(e, (Refused, CodexError)):
                     log.exception("просьба сорвалась")
                 answer, ok = "Не вышло. " + human(e), False
+            forgot = self.diary.end(answer, ok)
+            if forgot:
+                self.history.clear()
+                self.thinker.forget()
+                self.clean_voice = bool(self.voice)
+            self._memory_warning()
             self.busy = False
             self.last_activity = time.monotonic()
             self.metric("request", text=text, answer=answer, ok=ok, source=source, seconds=round(time.monotonic() - t0, 1), used_before=before, used_after=self.used())
-            await self._deliver(text, answer, source)
+            await self._deliver(text, answer, source, forgot)
             self._push_state()
 
-    async def _deliver(self, text, answer, source):
+    async def _deliver(self, text, answer, source, forgot=False):
         if source == "voice" and self.voice and self.voice.ready:
+            self.diary.told()
             try:
                 await self.voice.tell(answer)
                 return
             except CodexError as e:
                 log.warning("итог не озвучен: %s", e)
-        if source == "chat":
+        if source == "chat" and not forgot:
             self.history += [("user", text), ("assistant", answer)]  # голос должен знать, о чём говорили в чате
         self.post("client", type="subtitle", text=answer)
         self.post("client", type="chat", text=answer)
@@ -516,6 +556,9 @@ def main():
     ap.add_argument("--fast-model", default=FAST_MODEL)
     ap.add_argument("--master-model", default=MASTER_MODEL)
     ap.add_argument("--max-blocks", type=int, default=tools.MAX_BLOCKS)
+    ap.add_argument("--memory-file", help="где лежит долгая память этого мира или сервера; без него — помнить только до выхода")
+    ap.add_argument("--memory-title", default="", help="чья это память, словами для хозяина")
+    ap.add_argument("--history-lines", type=int, default=LINES, help="сколько последних реплик помнить дословно")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s.%(msecs)03d %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("aioice").setLevel(logging.WARNING)
@@ -523,7 +566,7 @@ def main():
 
     async def run():
         command = shlex.split(a.codex_cmd) if a.codex_cmd else server_command(a.codex)
-        bridge = Bridge(a.run_dir, command, a.idle_seconds, a.link_file, a.limit_percent, a.pitch, fast=a.fast_model, master=a.master_model, max_blocks=a.max_blocks)
+        bridge = Bridge(a.run_dir, command, a.idle_seconds, a.link_file, a.limit_percent, a.pitch, Memory(a.memory_file, a.memory_title), a.history_lines, fast=a.fast_model, master=a.master_model, max_blocks=a.max_blocks)
         task = asyncio.ensure_future(bridge.serve())
         if a.with_parent:
             loop = asyncio.get_running_loop()

@@ -36,7 +36,7 @@ public final class LocalWorld {
 		};
 		UndoLog undo = new UndoLog();
 		runtime = new WorldRuntime(server, backup, p -> undo, tell, new WorldTools.Style(List::of, (p, at) -> true, "хозяин найдёт её в меню Искорки", false));
-		session = new WorldSession<>(bridgeFile, runtime.tools, owner, p -> WorldView.describe(p, 6), server, new WorldSession.Abilities("world", List.copyOf(runtime.tools.names()), List.of()));
+		session = new WorldSession<>(bridgeFile, runtime.tools, owner, p -> WorldView.describe(p, 6), server, new WorldSession.Abilities("world", List.copyOf(runtime.tools.names()), List.of()), undo);
 	}
 
 	/** Копия перед первым включением, пока Искорки в мире ещё нет. */

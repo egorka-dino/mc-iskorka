@@ -13,5 +13,5 @@
 		"client": ["dev.iskorka.client.IskorkaClient"]
 	},
 	"mixins": [{ "config": "iskorka.client.mixins.json", "environment": "client" }],
-	"depends": { "fabricloader": ">=0.20.0", "minecraft": "~26.4", "java": ">=25", "fabric-api": "*", "iskorka-core": "*" }
+	"depends": { "fabricloader": ">=0.20.0", "minecraft": "~26.4", "java": ">=25", "fabric-api": "*", "iskorka-core": ">=1.1.0" }
 }

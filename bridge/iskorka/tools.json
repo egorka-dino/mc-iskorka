@@ -1,5 +1,5 @@
 {
- "note": "Описания инструментов для модели. Исполняет и проверяет их мод: WorldTools.java в своём мире и на своём сервере, RemoteWorld.java на чужом. Читают мост личной Искорки (tools.py) и общая Искорка (Brain.java).",
+ "note": "Описания инструментов для модели. Исполняет и проверяет их мод: WorldTools.java в своём мире и на своём сервере, RemoteWorld.java на чужом. Читают мост личной Искорки (tools.py) и общая Искорка (Brain.java). Инструменты из memory исполняет сам мост (diary.py), у общей Искорки их нет.",
  "tools": {
   "look_around": {
    "description": "Осмотреться заново: хозяин, взгляд, инвентарь, мобы, высоты земли, правила. Обстановка уже приложена к просьбе; нужен для другого радиуса или проверки.",
@@ -460,6 +460,83 @@
     ],
     "additionalProperties": false
    }
+  },
+  "remember": {
+   "description": "Записать в долгую память то, что хозяин попросил запомнить. Место и время добавит сама игра, координаты в text не пиши.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "что запомнить, словами хозяина: «тут моя база», «кошку зовут Мурка»"
+     },
+     "where": {
+      "type": "string",
+      "enum": [
+       "standing",
+       "looking",
+       "nowhere"
+      ],
+      "description": "standing — место, где стоит хозяин («тут моя база»); looking — то, на что он смотрит («вот этот сундук»); nowhere — запись не о месте"
+     }
+    },
+    "required": [
+     "text",
+     "where"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "recall": {
+   "description": "Поискать в долгой памяти: записи хозяина, прошлые просьбы, что и где построено, прошлые разговоры. Вернёт только найденное, с местом и расстоянием отсюда.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "важные слова в любой форме и близкие по смыслу: «домик дом изба». Пусто — всё подряд за указанные дни"
+     },
+     "oldest_days_ago": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "не раньше стольких дней назад: вчера — 1, за неделю — 7"
+     },
+     "newest_days_ago": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "не позже стольких дней назад: вчера — 1, сегодня — 0"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "forget": {
+   "description": "Удалить из долгой памяти насовсем. Только по прямой просьбе хозяина. Мир это не меняет.",
+   "parameters": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "что забыть: все приметы, которые назвал хозяин"
+     },
+     "ids": {
+      "type": "array",
+      "items": {
+       "type": "integer"
+      },
+      "description": "только из списка в прошлом ответе forget, когда хозяин уже выбрал"
+     },
+     "all": {
+      "type": "boolean",
+      "description": "забыть всё об этом мире; нужно согласие следующей просьбой"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   }
   }
  },
  "fast": [
@@ -492,5 +569,10 @@
   "rule_read",
   "rule_write",
   "rule_enable"
+ ],
+ "memory": [
+  "remember",
+  "recall",
+  "forget"
  ]
 }

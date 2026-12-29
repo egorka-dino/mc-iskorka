@@ -199,7 +199,7 @@ def test_model_sees_only_what_is_possible_here():
     big = next(t for t in abroad if t["name"] == "big_task")
     assert big["inputSchema"]["properties"]["kind"]["enum"] == ["build"]
     assert "fill, locate" in prompts.fast(COMMANDS) and "датапаков" in prompts.fast(COMMANDS).lower()
-    assert prompts.fast(tools.HOME) == prompts.FAST and "нет прав" in prompts.fast(VIEW)
+    assert prompts.fast(tools.HOME).startswith(prompts.FAST) and "чужом сервере" not in prompts.fast(tools.HOME).replace(prompts.FAST, "") and "нет прав" in prompts.fast(VIEW)
 
 
 def test_without_rights_nothing_reaches_the_world(tmp_path):

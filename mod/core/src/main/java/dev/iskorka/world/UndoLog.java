@@ -37,7 +37,11 @@ public final class UndoLog {
 		}
 	}
 
+	/** Какую просьбу вернула отмена; whole — вернулось всё, без остатка. */
+	public record Undone(String request, boolean whole) {}
+
 	private final Deque<Entry> entries = new ArrayDeque<>();
+	private Undone undone;
 
 	/** Запись для просьбы: все действия одной просьбы попадают в одну отмену. */
 	public Entry forRequest(String request) {
@@ -51,6 +55,13 @@ public final class UndoLog {
 
 	public int size() {
 		return entries.size();
+	}
+
+	/** Итог последней отмены, один раз; null — с прошлого раза ничего не отменяли. */
+	public Undone takeUndone() {
+		Undone u = undone;
+		undone = null;
+		return u;
 	}
 
 	/** Освободить память: самую старую просьбу отменить уже нельзя. */
@@ -85,6 +96,7 @@ public final class UndoLog {
 			}));
 		}
 		return chain.thenApply(notes -> {
+			if (!entry.done.isEmpty()) undone = new Undone(entry.request, later.isEmpty() && entry.irreversible.isEmpty() && notes.stream().noneMatch(n -> n.startsWith("НЕ удалось")));
 			if (!later.isEmpty()) {
 				entry.inverse.clear();
 				entry.inverse.addAll(later);

@@ -13,7 +13,7 @@ def master_rule(version):
 
 
 def fast(abilities):
-    return FAST + for_place(abilities)
+    return FAST + "\n\n" + _T["memory"] + for_place(abilities)
 
 
 def for_place(abilities):
@@ -24,4 +24,4 @@ def for_place(abilities):
 
 
 def voice(abilities):
-    return VOICE + ("\n" + _T["voice_looking"] if abilities["mode"] == "view" else "")
+    return VOICE + "\n" + _T["voice_memory"] + ("\n" + _T["voice_looking"] if abilities["mode"] == "view" else "")

@@ -11,6 +11,8 @@ FAST_MODEL, MASTER_MODEL = "gpt-6.1-terra", "gpt-6.2-sol"
 MAX_STEPS = 25
 MAX_SECONDS = 240
 REQUESTS_PER_THREAD = 12
+LINES = 16
+MEMORY = {t["name"] for t in tools.MEMORY}
 
 
 class Refused(Exception):
@@ -18,10 +20,12 @@ class Refused(Exception):
 
 
 class Thinker:
-    """game_tool(name, args, request) -> (text, ok); on_stage(stage) — 'thinking' | 'building'; clock() стоит, пока игра на паузе."""
+    """game_tool(name, args, request) -> (text, ok); on_stage(stage) — 'thinking' | 'building'; clock() стоит, пока игра на паузе;
+    memory(name, args) -> (text, ok) — долгая память; lines — сколько последних реплик помнить дословно."""
 
     def __init__(self, codex, game_tool, on_stage=lambda s: None, version="26.4", abilities=None, clock=time.monotonic,
-                 fast=FAST_MODEL, master=MASTER_MODEL, max_blocks=tools.MAX_BLOCKS):
+                 fast=FAST_MODEL, master=MASTER_MODEL, max_blocks=tools.MAX_BLOCKS, memory=None, lines=LINES):
+        self.memory, self.lines = memory, lines
         self.fast, self.master, self.max_blocks = fast, master, max_blocks
         self.abilities, self.clock = abilities or tools.HOME, clock
         self.codex, self.game_tool, self.on_stage, self.version = codex, game_tool, on_stage, version
@@ -34,6 +38,10 @@ class Thinker:
         """Другие права — другой набор инструментов, а у потока он неизменен."""
         self.abilities, self.thread = abilities, None
 
+    def forget(self):
+        """Из долгой памяти что-то удалено: в начатом разговоре оно ещё есть, поэтому следующий начинаем с чистого листа."""
+        self.thread, self.log = None, []
+
     async def _start_thread(self, model, effort, instructions, specs):
         r = await self.codex.call("thread/start", {
             "ephemeral": True, "isolatedDynamicTools": True, "dynamicTools": specs, "model": model,
@@ -45,9 +53,9 @@ class Thinker:
 
     async def ask(self, text, context, request):
         if self.thread is None or self.used >= REQUESTS_PER_THREAD:
-            self.thread, self.used = await self._start_thread(self.fast, "low", prompts.fast(self.abilities), tools.allowed(tools.FAST, self.abilities, self.max_blocks)), 0
+            self.thread, self.used = await self._start_thread(self.fast, "low", prompts.fast(self.abilities), tools.allowed(tools.FAST, self.abilities, self.max_blocks) + (tools.MEMORY if self.memory else [])), 0
             if self.log:
-                context += "\n\n[Недавние просьбы и итоги, уже выполнены]\n" + "\n".join(self.log[-6:])
+                context += "\n\n[Недавние просьбы и итоги, уже выполнены]\n" + "\n".join(self.log[-(self.lines // 2):])  # просьба и итог — две реплики
         self.used += 1
         budget = {"steps": 0, "deadline": self.clock() + MAX_SECONDS, "request": request}
         try:
@@ -102,6 +110,10 @@ class Thinker:
             return "Предел шагов на одну просьбу исчерпан. Больше не вызывай инструменты, скажи, что успела.", False
         if name == "big_task":
             return await self._master(args, b)
+        if self.memory and name in MEMORY:
+            text, ok = self.memory(name, args)
+            log.info("%s → %s", name, "ok" if ok else "ОТКАЗ")
+            return text, ok
         if name not in self.abilities["tools"]:
             return f"Здесь нет инструмента {name}", False
         if name == "build":

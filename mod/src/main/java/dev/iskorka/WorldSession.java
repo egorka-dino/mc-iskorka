@@ -4,13 +4,17 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import dev.iskorka.net.BridgeLink;
 import dev.iskorka.tool.ToolRegistry;
+import dev.iskorka.world.UndoLog;
+import dev.iskorka.world.WorldView;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.player.Player;
 
 /**
@@ -21,14 +25,19 @@ public final class WorldSession<P extends Player> {
 	/** mode: world — свой мир, commands — чужой сервер с правами, view — чужой без прав, только смотреть. */
 	public record Abilities(String mode, Collection<String> tools, Collection<String> commands) {}
 
+	/** Где хозяин и на что смотрит, точно и для программы: по этим числам мост записывает места в память. */
+	private record Spot(String dim, List<Integer> at, List<Integer> look, float yaw) {}
+
 	private static final Gson GSON = new Gson();
 	private final ToolRegistry<P> tools;
 	private final Supplier<P> owner;
 	private final Function<P, String> view;
+	private final UndoLog undo;
 	private final BridgeLink link;
 	private volatile Abilities abilities;
 
-	public WorldSession(Path bridgeFile, ToolRegistry<P> tools, Supplier<P> owner, Function<P, String> view, Executor thread, Abilities abilities) {
+	public WorldSession(Path bridgeFile, ToolRegistry<P> tools, Supplier<P> owner, Function<P, String> view, Executor thread, Abilities abilities, UndoLog undo) {
+		this.undo = undo;
 		this.tools = tools;
 		this.owner = owner;
 		this.view = view;
@@ -55,12 +64,25 @@ public final class WorldSession<P extends Player> {
 		link.send(o);
 	}
 
+	private Spot spot() {
+		P p = owner.get();
+		if (p == null) return null;
+		BlockPos look = WorldView.lookedAt(p, 48);
+		return new Spot(p.level().dimension().identifier().toString(), xyz(p.blockPosition()), look == null ? null : xyz(look), p.getYRot());
+	}
+
+	private static List<Integer> xyz(BlockPos p) {
+		return List.of(p.getX(), p.getY(), p.getZ());
+	}
+
 	private void handle(JsonObject m) {
+		// До самого дела: ответ приходит уже не в потоке игры, да и хозяин к тому времени мог уйти.
+		Spot spot = spot();
 		switch (m.get("type").getAsString()) {
-			case "tool" -> run(m.get("name").getAsString(), m.getAsJsonObject("args"), m.get("request").getAsString()).whenComplete((text, error) -> reply(m, error == null, error == null ? text : reason(error)));
+			case "tool" -> run(m.get("name").getAsString(), m.getAsJsonObject("args"), m.get("request").getAsString()).whenComplete((text, error) -> reply(m, error == null, error == null ? text : reason(error), spot));
 			case "context" -> {
 				P p = owner.get();
-				reply(m, p != null, p == null ? "хозяина нет в мире" : view.apply(p));
+				reply(m, p != null, p == null ? "хозяина нет в мире" : view.apply(p), spot);
 			}
 			default -> IskorkaMod.LOG.debug("Не для исполнителя: {}", m.get("type"));
 		}
@@ -88,12 +110,17 @@ public final class WorldSession<P extends Player> {
 		return e.getMessage() == null ? e.toString() : e.getMessage();
 	}
 
-	private void reply(JsonObject to, boolean ok, String text) {
+	private void reply(JsonObject to, boolean ok, String text, Spot spot) {
 		JsonObject o = new JsonObject();
 		o.addProperty("type", "result");
 		o.add("id", to.get("id"));
 		o.addProperty("ok", ok);
 		o.addProperty("text", text);
+		if (spot != null) o.add("place", GSON.toJsonTree(spot));
+		if (to.has("name") && to.get("name").getAsString().equals("undo") && undo.takeUndone() instanceof UndoLog.Undone u) {
+			o.addProperty("undone", u.request());
+			o.addProperty("whole", u.whole());
+		}
 		link.send(o);
 	}
 

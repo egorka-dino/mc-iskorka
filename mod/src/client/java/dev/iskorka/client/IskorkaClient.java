@@ -215,7 +215,7 @@ public final class IskorkaClient implements ClientModInitializer {
 		overlay.clear();
 		Path file = Config.PROTOTYPE_BRIDGE;
 		if (place.kind() != Place.Kind.PROTOTYPE) {
-			bridge = new BridgeProcess(text -> mc.execute(() -> progress = text), text -> mc.execute(() -> problem = text));
+			bridge = new BridgeProcess(places.memory(place), place.title(), text -> mc.execute(() -> progress = text), text -> mc.execute(() -> problem = text));
 			file = bridge.linkFile();
 			bridge.start();
 		}

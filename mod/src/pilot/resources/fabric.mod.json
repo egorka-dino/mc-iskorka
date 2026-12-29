@@ -1,4 +1,4 @@
 {
-	"schemaVersion": 1, "id": "iskorka-pilot", "version": "0", "name": "Пилот проверок", "environment": "client",
-	"entrypoints": { "client": ["dev.iskorka.pilot.Pilot"] }
+	"schemaVersion": 1, "id": "iskorka-pilot", "version": "0", "name": "Пилот проверок", "environment": "*",
+	"entrypoints": { "client": ["dev.iskorka.pilot.Pilot"], "server": ["dev.iskorka.pilot.HeadlessOwner"] }
 }

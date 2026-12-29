@@ -129,7 +129,7 @@ final class RemoteWorld {
 		session = new WorldSession<>(bridgeFile, tools, () -> mc.player, p -> {
 			requestNo++;
 			return describe(p, 6);
-		}, mc, abilities());
+		}, mc, abilities(), undo);
 	}
 
 	void tick() {

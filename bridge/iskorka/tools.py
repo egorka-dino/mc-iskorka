@@ -13,6 +13,7 @@ def _spec(name):
 
 FAST = [_spec(n) for n in _ALL["fast"]]
 MASTER = [_spec(n) for n in _ALL["master"]]
+MEMORY = [_spec(n) for n in _ALL["memory"]]  # исполняет сам мост, поэтому есть всюду и от прав в мире не зависят
 BIG_TASK = next(t for t in FAST if t["name"] == "big_task")
 SERVER_TOOLS = {t["name"] for t in FAST + MASTER} - {"big_task"}
 

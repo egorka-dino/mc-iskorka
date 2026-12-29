@@ -95,6 +95,8 @@ class WorldLogicTest {
 		log.forRequest("c"); // просьба без изменений мира не занимает место в отмене
 		assertTrue(log.undoLast().join().startsWith("Отменено: время; погода"));
 		assertEquals(List.of("погода", "время"), order);
+		assertEquals(new UndoLog.Undone("b", true), log.takeUndone());
+		assertNull(log.takeUndone());
 		log.undoLast().join();
 		assertEquals(List.of("погода", "время", "дом"), order);
 		assertTrue(log.undoLast().isCompletedExceptionally());
@@ -107,6 +109,7 @@ class WorldLogicTest {
 		log.forRequest("a").add("правило", () -> CompletableFuture.failedFuture(new IllegalStateException("диск")));
 		log.forRequest("a").addIrreversible("команда tp");
 		String text = log.undoLast().join();
+		assertEquals(new UndoLog.Undone("a", false), log.takeUndone());
 		assertTrue(text.contains("НЕ удалось: диск") && text.contains("убрано") && text.contains("Вернуть нельзя: команда tp"), text);
 	}
 
@@ -119,8 +122,10 @@ class WorldLogicTest {
 			return CompletableFuture.completedFuture("убран");
 		});
 		assertTrue(log.undoLast().join().contains("можно отменить позже"));
+		assertFalse(log.takeUndone().whole());
 		near[0] = true;
 		assertTrue(log.undoLast().join().contains("убран"));
+		assertTrue(log.takeUndone().whole());
 		assertTrue(log.undoLast().isCompletedExceptionally());
 	}
 
