@@ -10,28 +10,41 @@ class BrainTest {
 
 	@Test
 	void modelSeesOnlyWhatTheRoleMay() {
-		List<String> talk = Brain.names(Brain.tools(false, Role.TALK, false, 100)), build = Brain.names(Brain.tools(false, Role.BUILD, false, 100)), all = Brain.names(Brain.tools(false, Role.COMMANDS, true, 100));
-		assertTrue(Role.LOOKING.containsAll(talk) && !talk.isEmpty(), talk.toString());
+		List<String> talk = Brain.names(Brain.tools(false, Role.TALK, false, 100, true)), build = Brain.names(Brain.tools(false, Role.BUILD, false, 100, true)), all = Brain.names(Brain.tools(false, Role.COMMANDS, true, 100, true));
+		assertEquals(List.of("remember", "recall", "forget"), talk.stream().filter(t -> !Role.LOOKING.contains(t)).toList());
 		assertTrue(build.contains("build") && build.contains("undo") && build.contains("big_task"));
 		for (String no : List.of("run_commands", "summon", "set_world", "give", "rule_write")) assertFalse(build.contains(no), no);
 		assertTrue(all.contains("run_commands") && all.containsAll(build));
-		assertTrue(Brain.tools(false, Role.OFF, true, 1).isEmpty());
+		assertTrue(Brain.tools(false, Role.OFF, true, 1, true).isEmpty());
+	}
+
+	@Test
+	void memoryIsOfferedOnlyWhereItIsAllowed() {
+		for (Role r : List.of(Role.TALK, Role.BUILD, Role.COMMANDS)) {
+			List<String> without = Brain.names(Brain.tools(false, r, true, 1, false)), with = Brain.names(Brain.tools(false, r, true, 1, true));
+			assertTrue(with.containsAll(List.of("remember", "recall", "forget")), r.name());
+			assertTrue(without.stream().noneMatch(dev.iskorka.shared.memory.Memories.TOOLS::contains), r.name());
+			assertTrue(Brain.names(Brain.tools(true, r, true, 1, true)).stream().noneMatch(dev.iskorka.shared.memory.Memories.TOOLS::contains), "мастеру память не нужна");
+		}
+		for (String tool : dev.iskorka.shared.memory.Memories.TOOLS) assertFalse(Role.OFF.may(tool));
+		assertTrue(Brain.voice("Zvezda", false).contains("Долгой памяти на этом сервере нет") && Brain.fast(Role.TALK, false).contains("Долгой памяти на этом сервере нет"));
+		assertFalse(Brain.fast(Role.TALK, false).contains("remember") || Brain.fast(Role.TALK, true).contains("Долгой памяти на этом сервере нет"));
 	}
 
 	@Test
 	void onlyOperatorIsOfferedToUndoOthers() {
-		assertFalse(Brain.tools(false, Role.COMMANDS, false, 1).toString().contains("другого игрока"));
-		assertTrue(Brain.tools(false, Role.BUILD, true, 1).toString().contains("другого игрока"));
+		assertFalse(Brain.tools(false, Role.COMMANDS, false, 1, true).toString().contains("другого игрока"));
+		assertTrue(Brain.tools(false, Role.BUILD, true, 1, true).toString().contains("другого игрока"));
 	}
 
 	@Test
 	void builderCannotOrderRules() {
-		assertFalse(Brain.tools(false, Role.BUILD, false, 1).toString().contains("\"rule\""));
+		assertFalse(Brain.tools(false, Role.BUILD, false, 1, true).toString().contains("\"rule\""));
 	}
 
 	@Test
 	void promptsSpeakAboutAPlayer() {
-		for (String s : List.of(Brain.voice("Zvezda"), Brain.fast(Role.TALK), Brain.fast(Role.COMMANDS), Brain.master(true, "26.4"), Brain.master(false, "26.4"), Brain.tools(true, Role.COMMANDS, true, 5).toString())) {
+		for (String s : List.of(Brain.voice("Zvezda", true), Brain.voice("Zvezda", false), Brain.fast(Role.TALK, true), Brain.fast(Role.TALK, false), Brain.fast(Role.COMMANDS, true), Brain.master(true, "26.4"), Brain.master(false, "26.4"), Brain.tools(true, Role.COMMANDS, true, 5, true).toString())) {
 			assertFalse(s.toLowerCase().contains("хозя"), s);
 			assertFalse(s.contains("{name}") || s.contains("{version}") || s.contains("{max_blocks}"), s);
 		}

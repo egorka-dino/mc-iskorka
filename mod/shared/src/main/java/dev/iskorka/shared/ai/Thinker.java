@@ -17,10 +17,10 @@ public final class Thinker {
 	}
 
 	/**
-	 * Просьба. context — что вокруг игрока в тот миг, когда он договорил; recent — его прошлые просьбы; gone — игрок вышел,
-	 * продолжать незачем; building — сказать, что началась стройка.
+	 * Просьба. context — что вокруг игрока в тот миг, когда он договорил; recent — его прошлые просьбы; open — о чём
+	 * он ещё не ответил; memory — включена ли долгая память; gone — игрок вышел, продолжать незачем; building — сказать, что началась стройка.
 	 */
-	public record Ask(UUID player, Role role, boolean operator, String text, String context, String recent, Hands hands, BooleanSupplier gone, java.util.function.Consumer<Boolean> building) {}
+	public record Ask(UUID player, Role role, boolean operator, String text, String context, String recent, String open, boolean memory, Hands hands, BooleanSupplier gone, java.util.function.Consumer<Boolean> building) {}
 
 	private static final int MAX_STEPS = 25, MAX_SECONDS = 240;
 	private static final int FAST_OUT = 4_000, MASTER_OUT = 12_000, LEAST_OUT = 600;
@@ -53,20 +53,20 @@ public final class Thinker {
 
 	/** @throws ApiError если OpenAI отказала; Ledger.Empty — если кончились деньги; CancellationException — если игрок вышел. Всё это — только пока в мире ничего не сделано. */
 	public Outcome ask(Ask a) throws InterruptedException {
-		String text = "[Обстановка]\n" + a.context + (a.recent.isEmpty() ? "" : "\n\n[Недавние просьбы этого игрока и итоги, уже выполнены]\n" + a.recent) + "\n\n[Просьба игрока]\n" + a.text;
+		String text = "[Обстановка]\n" + a.context + (a.recent.isEmpty() ? "" : "\n\n[Недавние просьбы этого игрока и итоги, уже выполнены]\n" + a.recent) + (a.open.isEmpty() ? "" : "\n\n[Вопрос без ответа]\n" + a.open) + "\n\n[Просьба игрока]\n" + a.text;
 		Budget budget = new Budget();
 		try {
-			return budget.deeds.outcome(loop(a, false, Brain.fast(a.role), text, budget));
+			return budget.deeds.outcome(loop(a, false, Brain.fast(a.role, a.memory), text, budget));
 		} catch (ApiError | Ledger.Empty e) {
 			// Дело сделано, а сказать об этом модель не успела: говорить «не получилось» было бы неправдой.
 			Outcome done = budget.deeds.outcome("");
-			if (done.done().isEmpty() && done.kind() != Outcome.Kind.PARTLY) throw e;
+			if (done.done().isEmpty() && done.kind() != Outcome.Kind.PARTLY && done.kind() != Outcome.Kind.QUESTION) throw e;
 			return done;
 		}
 	}
 
 	private String loop(Ask a, boolean big, String instructions, String text, Budget budget) throws InterruptedException {
-		JsonArray tools = Brain.tools(big, a.role, a.operator, maxBlocks), input = new JsonArray();
+		JsonArray tools = Brain.tools(big, a.role, a.operator, maxBlocks, a.memory), input = new JsonArray();
 		input.add(message(text));
 		while (true) {
 			if (a.gone.getAsBoolean()) throw new CancellationException("игрок вышел");

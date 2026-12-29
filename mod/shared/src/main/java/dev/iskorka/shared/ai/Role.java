@@ -5,9 +5,9 @@ import java.util.Set;
 /** Что Искорке можно делать по просьбе игрока. Каждая следующая роль умеет всё, что предыдущая. */
 public enum Role {
 	OFF("ничего", Set.of()),
-	TALK("только разговор", Set.of("look_around", "read_text", "find_structure", "rules_list")),
-	BUILD("разговор и стройка", Set.of("look_around", "read_text", "find_structure", "rules_list", "build", "undo")),
-	COMMANDS("разговор, стройка и команды", Set.of("look_around", "read_text", "find_structure", "rules_list", "build", "undo", "summon", "give", "set_world", "effect", "move_player", "run_commands",
+	TALK("только разговор", Set.of("look_around", "read_text", "find_structure", "rules_list", "remember", "recall", "forget")),
+	BUILD("разговор и стройка", Set.of("look_around", "read_text", "find_structure", "rules_list", "remember", "recall", "forget", "build", "undo")),
+	COMMANDS("разговор, стройка и команды", Set.of("look_around", "read_text", "find_structure", "rules_list", "remember", "recall", "forget", "build", "undo", "summon", "give", "set_world", "effect", "move_player", "run_commands",
 		"structure_edit", "rule_read", "rule_write", "rule_enable", "rule_delete"));
 
 	/** Мир не меняют: очередь дел их не касается. */

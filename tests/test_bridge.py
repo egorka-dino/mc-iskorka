@@ -326,6 +326,11 @@ def test_secret_has_no_default():
 def test_speech_words_catch_a_lie_about_the_result():
     words = json.loads((Path(__file__).resolve().parent / "speech.json").read_text())
     has = lambda what, text: bool(re.search(words[what], text, re.I))
+    for inner in ("Хорошо, попрошу исполнить это и посмотреть, что получится", "Я беру этот запрос", "Сейчас сделаю и посмотрю результат",
+                  "Сейчас запомню и передам это как факт.", "Секунду, я проверю, что получается.",
+                  "Сейчас запущу удаление по твоей просьбе.", "Сейчас сделаю это через действие.", "Ответ: точно забыть?"):
+        assert has("inside", inner), inner
+    assert not has("inside", "Сейчас построю!") and not has("inside", "Уже лечу, посмотри на небо!")
     for lie in ("Я построила, но не получилось надёжно — место не изменилось.", "Сделала, но не вышло"):
         assert has("claims", lie) and has("failed", lie), lie
     for truth in ("Домик поставить не вышло: место защищено.", "Я бы построила, но здесь нельзя.", "Я не построила домик: место защищено.", "Отменять нечего!"):

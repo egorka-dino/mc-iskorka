@@ -13,12 +13,12 @@ import java.util.stream.Collectors;
 
 /** Подсказки и описания инструментов. Тексты общие с личной Искоркой; здесь её «хозяин» становится игроком, который сейчас говорит. */
 public final class Brain {
-	private static final JsonObject PROMPTS = read("prompts.json"), TOOLS = read("tools.json");
+	private static final JsonObject PROMPTS = read("/iskorka-brain/prompts.json"), TOOLS = read("/iskorka-brain/tools.json"), OWN = read("/iskorka-shared-prompts.json");
 
 	private Brain() {}
 
 	private static JsonObject read(String name) {
-		try (InputStream in = Brain.class.getResourceAsStream("/iskorka-brain/" + name)) {
+		try (InputStream in = Brain.class.getResourceAsStream(name)) {
 			return JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
@@ -31,17 +31,22 @@ public final class Brain {
 	}
 
 	private static String prompt(String name) {
-		JsonElement e = PROMPTS.get(name);
+		return prompt(PROMPTS, name);
+	}
+
+	private static String prompt(JsonObject from, String name) {
+		JsonElement e = from.get(name);
 		return e.isJsonArray() ? e.getAsJsonArray().asList().stream().map(JsonElement::getAsString).collect(Collectors.joining("\n")) : e.getAsString();
 	}
 
-	public static String voice(String player) {
-		return prompt("shared_character") + "\n" + forPlayer(prompt("voice")) + "\n" + prompt("shared_voice").replace("{name}", player);
+	/** memory — включена ли долгая память. */
+	public static String voice(String player, boolean memory) {
+		return prompt("shared_character") + "\n" + forPlayer(prompt("voice")) + "\n" + prompt(OWN, "shared_voice").replace("{name}", player) + "\n" + (memory ? forPlayer(prompt("voice_memory")) : prompt(OWN, "voice_no_memory")) + "\n" + prompt(OWN, "voice");
 	}
 
-	public static String fast(Role role) {
+	public static String fast(Role role, boolean memory) {
 		String more = role == Role.TALK ? "\n\n" + prompt("shared_talk") : role == Role.BUILD ? "\n\n" + prompt("shared_build") : "";
-		return prompt("shared_character") + "\n" + forPlayer(prompt("fast")) + "\n\n" + prompt("shared_fast") + more;
+		return prompt("shared_character") + "\n" + forPlayer(prompt("fast")) + "\n\n" + prompt("shared_fast") + "\n\n" + (memory ? forPlayer(prompt("memory")) + "\n" + prompt(OWN, "memory") : prompt(OWN, "no_memory")) + more;
 	}
 
 	public static String master(boolean build, String version) {
@@ -49,9 +54,10 @@ public final class Brain {
 	}
 
 	/** Инструменты в виде Responses API. Чего роли нельзя, того модель и не видит; проверка перед самим делом — отдельно, в Desk. */
-	public static JsonArray tools(boolean master, Role role, boolean operator, int maxBlocks) {
-		JsonArray out = new JsonArray();
-		for (JsonElement e : TOOLS.getAsJsonArray(master ? "master" : "fast")) {
+	public static JsonArray tools(boolean master, Role role, boolean operator, int maxBlocks, boolean memory) {
+		JsonArray out = new JsonArray(), names = TOOLS.getAsJsonArray(master ? "master" : "fast").deepCopy();
+		if (memory && !master) names.addAll(TOOLS.getAsJsonArray("memory"));
+		for (JsonElement e : names) {
 			String name = e.getAsString();
 			boolean big = name.equals("big_task");
 			if (big ? !role.may("build") : !role.may(name)) continue;
@@ -72,7 +78,7 @@ public final class Brain {
 
 	/** Единственное, что умеет голос: передать просьбу тому, кто думает. */
 	public static JsonArray voiceTools() {
-		return JsonParser.parseString("[{\"type\":\"function\",\"name\":\"ask_spirit\",\"description\":\"Исполнить любую просьбу игрока что-то сделать, отменить или узнать о мире вокруг него. Возвращает исход: что сделано, а что нет.\","
+		return JsonParser.parseString("[{\"type\":\"function\",\"name\":\"ask_spirit\",\"description\":\"Исполнить любую просьбу игрока что-то сделать, отменить, узнать о мире вокруг него, запомнить, вспомнить или забыть. Возвращает исход: что сделано, а что нет.\","
 			+ "\"parameters\":{\"type\":\"object\",\"properties\":{\"request\":{\"type\":\"string\",\"description\":\"слова игрока дословно\"}},\"required\":[\"request\"],\"additionalProperties\":false}}]").getAsJsonArray();
 	}
 

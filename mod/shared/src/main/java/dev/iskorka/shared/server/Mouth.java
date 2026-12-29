@@ -28,6 +28,8 @@ final class Mouth {
 		final int id;
 		final UUID to;
 		String text = "";
+		/** Сказано по памяти игрока: слышит и видит только он. */
+		boolean secret;
 		private final Pitch pitch;
 		private final Adpcm.Encoder encoder = new Adpcm.Encoder();
 		private final Deque<byte[]> chunks = new ArrayDeque<>();

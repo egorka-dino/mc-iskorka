@@ -14,6 +14,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class GuardsTest {
+	@Test
+	void promiseWithoutTheCallIsNoticedAndSmallTalkIsNot() {
+		for (String s : new String[] {"", "Сейчас вспомню!", "Сейчас я запомню, что нужно проверить.", "Уже делаю.", "Секунду, я проверю, что получается.", "Хорошо, сейчас построю!", "Готово!", "Да, запомнила!", "Не помню.", "Ой, секундочку!"}) assertTrue(VoiceLine.promised(s), s);
+		for (String s : new String[] {"Привет! Чем займёмся?", "Привет! Я Искорка, у меня всё искрится!", "Точно забыть всё?", "Не знаю.", "Пожалуйста!", "Я люблю летать над морем.", "Какая хорошая собака!",
+			"Сейчас расскажу: жила-была грозовая тучка, она летала над морем и дружила с китами."}) assertFalse(VoiceLine.promised(s), s);
+	}
+
 	private static final UUID ID = UUID.fromString("00000000-0000-0000-0000-00000000000a");
 	@TempDir Path dir;
 

@@ -22,6 +22,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.regex.Pattern;
 
 /**
  * Разговор одного игрока с Realtime API. Соединение открывается, когда он зажал клавишу, и закрывается вскоре после ответа; прошлое
@@ -37,7 +38,7 @@ public final class VoiceLine {
 
 		void said(String text);
 
-		/** Модель передала просьбу. Итог вернуть через {@link VoiceLine#tell}. */
+		/** Модель передала просьбу. Итог вернуть через {@link VoiceLine#tell}. callId — null, если передать она забыла и просьбу отдаёт мод. */
 		void task(String callId, String request);
 
 		void state();
@@ -45,6 +46,9 @@ public final class VoiceLine {
 		void failed(RuntimeException why);
 
 		void closed();
+
+		/** Всё, что прислал OpenAI: для платной проверки. */
+		default void raw(JsonObject event) {}
 	}
 
 	/** Одна фраза Искорки. */
@@ -67,6 +71,12 @@ public final class VoiceLine {
 	/** Столько стоит самый скромный голосовой ответ с запасом: меньше — не начинаем. */
 	public static final double LEAST_USD = 0.03;
 	private static final long STUCK_NANOS = 30_000_000_000L;
+	/** Столько ждём распознанных слов, чтобы передать просьбу самим. */
+	private static final long WORDS_NANOS = 10_000_000_000L;
+	/** Обещание или слова о сделанном в начале короткой фразы. */
+	private static final Pattern PROMISE = Pattern.compile("^[^а-яё]*(?:(?:хорошо|ладно|конечно|ага|да|ок|окей|так|ой|я)[^а-яё]+)*(?:сейчас|уже|секунд|минут|момент|погоди|подожди|дай|берусь|бегу|лечу|ищу|поищу|готово|сделан|сдела|запомн|вспомн|не помню"
+		+ "|постро|забуд|забыл|убер|убра|отмен|посмотр|провер|попрошу|узна)");
+	private static final int PROMISE_WORDS = 9;
 
 	private final Api api;
 	private final Ledger ledger;
@@ -91,6 +101,16 @@ public final class VoiceLine {
 	private Ledger.Hold answerHold;
 	private final Deque<Ledger.Hold> heardHolds = new ArrayDeque<>();
 	private final Deque<Runnable> next = new ArrayDeque<>();
+	/** Реплики игрока по порядку: сколько отправлено и сколько распознано. */
+	private int turns, heard;
+	/** На какую реплику идёт ответ; 0 — это пересказ итога. fresh — на последнюю ещё не отвечали. */
+	private int answering;
+	private boolean fresh;
+	private String spoken = "";
+	/** Реплика, просьбу из которой модель пообещала исполнить, но не передала; 0 — такой нет. */
+	private int dropped;
+	private long droppedAt;
+	private String heardText = "";
 	private Voice voice;
 	private String cancelEvent;
 	private long touched = System.nanoTime();
@@ -168,6 +188,8 @@ public final class VoiceLine {
 		touched = System.nanoTime();
 		talking = true;
 		samples = 0;
+		// Игрок уже говорит другое.
+		dropped = 0;
 		if (voice != null && !voice.over()) {
 			int heard = voice.hush();
 			if (responding) cancel();
@@ -225,6 +247,8 @@ public final class VoiceLine {
 		// Распознавание оплачивается отдельно и начинается сразу после commit.
 		heardHolds.add(ledger.hold(player, seconds / 60 * prices.transcribeMinute() + 0.0001));
 		send(event("input_audio_buffer.commit"));
+		turns++;
+		fresh = true;
 		respond();
 		return true;
 	}
@@ -243,16 +267,22 @@ public final class VoiceLine {
 		answerHold = ledger.hold(player, (textTokens * prices.textIn() + audioTokens * prices.audioIn() + MOST_OUT * Math.max(prices.audioOut(), prices.textOut())) / 1e6);
 		responding = true;
 		cancelled = false;
+		answering = fresh ? turns : 0;
+		fresh = false;
+		spoken = "";
 		respondedAt = touched = System.nanoTime();
 		send(event("response.create"));
 		host.state();
 	}
 
+	/** Перед итогом просьбы из прошлого соединения: там вызова, на который отвечать, уже нет. */
+	static final String AGAIN = "Раньше игрок просил: «%s». Второй раз это не начинай, а скажи ему:\n";
+
 	/** Итог просьбы: пересказать голосом. callId — null, если просьба была в прошлом соединении. */
 	public void tell(String callId, String request, Outcome result) {
 		String text = result.forVoice();
 		touched = System.nanoTime();
-		if (callId == null) send(item("system", "Прошлая просьба игрока «" + request + "» закончена, ask_spirit больше не вызывай.\n" + text));
+		if (callId == null) send(item("system", AGAIN.formatted(request) + text));
 		else {
 			JsonObject item = event("function_call_output"), o = event("conversation.item.create");
 			item.addProperty("call_id", callId);
@@ -280,6 +310,7 @@ public final class VoiceLine {
 	private void handle(JsonObject m) {
 		if (over) return;
 		touched = System.nanoTime();
+		host.raw(m);
 		switch (str(m, "type")) {
 			case "response.created" -> responseId = str(m.getAsJsonObject("response"), "id");
 			case "response.output_item.added" -> {
@@ -295,7 +326,10 @@ public final class VoiceLine {
 				voice.sound(Adpcm.shorts(Base64.getDecoder().decode(str(m, "delta"))));
 			}
 			case "response.output_audio_transcript.done" -> {
-				if (!cancelled) host.said(str(m, "transcript").strip());
+				if (cancelled) return;
+				String text = str(m, "transcript").strip();
+				spoken = (spoken + " " + text).strip();
+				host.said(text);
 			}
 			case "conversation.item.input_audio_transcription.completed" -> {
 				Ledger.Hold h = heardHolds.poll();
@@ -304,10 +338,16 @@ public final class VoiceLine {
 					if (m.get("usage") instanceof JsonObject u && u.has("seconds")) h.settle(prices.transcription(u, 0));
 					else h.keep();
 				}
-				host.heard(str(m, "transcript").strip());
+				heardText = str(m, "transcript").strip();
+				host.heard(heardText);
+				heard++;
+				rescue();
 			}
 			case "conversation.item.input_audio_transcription.failed" -> {
 				if (heardHolds.poll() instanceof Ledger.Hold h) h.keep();
+				heardText = "";
+				heard++;
+				rescue();
 			}
 			case "response.done" -> done(m.getAsJsonObject("response"));
 			case "error" -> {
@@ -340,21 +380,50 @@ public final class VoiceLine {
 			broken(ApiError.of(key, why));
 			return;
 		}
+		boolean passed = false;
 		if (!cancelled) for (JsonElement e : response.getAsJsonArray("output")) {
 			JsonObject item = e.getAsJsonObject();
 			if (!str(item, "type").equals("function_call")) continue;
+			passed = true;
 			String request = "";
 			try {
 				request = str(JsonParser.parseString(str(item, "arguments")).getAsJsonObject(), "request").strip();
 			} catch (RuntimeException x) {
 				// Пустая просьба ниже.
 			}
-			if (request.isEmpty()) tell(str(item, "call_id"), "", Outcome.failed("просьба не расслышана, попроси игрока повторить"));
+			if (request.isEmpty()) tell(str(item, "call_id"), "", Outcome.failed("Я не расслышала. Повтори, пожалуйста!"));
 			else host.task(str(item, "call_id"), request);
+		}
+		if (!cancelled && !passed && answering > 0 && !talking && promised(spoken)) {
+			dropped = answering;
+			droppedAt = System.nanoTime();
 		}
 		cancelled = false;
 		while (!next.isEmpty() && !responding && !over) next.poll().run();
+		rescue();
 		host.state();
+	}
+
+	/** Пусто или коротко обещает: без переданной просьбы игрок останется ни с чем. Болтовня сюда не попадает. */
+	static boolean promised(String said) {
+		String s = said.toLowerCase(java.util.Locale.ROOT).strip();
+		return s.isEmpty() || !s.endsWith("?") && s.split("\\s+").length <= PROMISE_WORDS && PROMISE.matcher(s).find();
+	}
+
+	/**
+	 * Модель пообещала, а просьбу не передала: передаём сами то, что сказал игрок. Только один раз и только если в том ответе не было ни
+	 * одного вызова, поэтому дважды просьба не исполнится. Расход тот же, что у обычной просьбы, и под теми же пределами.
+	 */
+	private void rescue() {
+		if (over || dropped == 0 || heard < dropped) return;
+		dropped = 0;
+		IskorkaCore.LOG.info("Голос не передал просьбу, передаёт мод");
+		if (heardText.isEmpty()) tell(null, "", Outcome.failed("Я не расслышала. Повтори, пожалуйста!"));
+		else {
+			// Чтобы на следующей реплике модель не спохватилась и не передала её второй раз.
+			send(item("system", "Просьба «" + heardText + "» уже передана и исполняется. Ещё раз её не передавай, итог придёт."));
+			host.task(null, heardText);
+		}
 	}
 
 	private static String str(JsonObject o, String k) {
@@ -393,6 +462,17 @@ public final class VoiceLine {
 		if (responding && now - Math.max(respondedAt, touched) > STUCK_NANOS) {
 			broken(new ApiError(ApiError.Kind.DOWN, "ответ не пришёл за " + STUCK_NANOS / 1_000_000_000 + " с", true, -1, false));
 			return;
+		}
+		if (dropped > 0 && now - droppedAt > WORDS_NANOS) {
+			heardText = "";
+			heard = dropped;
+			try {
+				rescue();
+			} catch (Ledger.Empty e) {
+				close();
+				host.failed(e);
+				return;
+			}
 		}
 		if (!talking && !responding && voice == null && heardHolds.isEmpty() && now - touched > setup.silenceSeconds * 1_000_000_000L) close();
 		else if (!talking && !responding && voice == null && now - touched > (setup.silenceSeconds + 10) * 1_000_000_000L) close();

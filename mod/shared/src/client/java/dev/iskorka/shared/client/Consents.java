@@ -12,6 +12,8 @@ import org.slf4j.LoggerFactory;
 /** На каких серверах игрок согласился отдавать голос. Ключ — адрес и метка сервера: другой сервер на том же адресе согласия не наследует. */
 final class Consents {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+	/** Меняется вместе со словами на экране: раньше там было сказано, что слова на диск не пишутся, и то согласие не в счёт. */
+	private static final String TERMS = " v2";
 	private final Path file;
 	private final Set<String> servers = new TreeSet<>();
 
@@ -26,11 +28,11 @@ final class Consents {
 	}
 
 	boolean given(String server) {
-		return servers.contains(server);
+		return servers.contains(server + TERMS);
 	}
 
 	void set(String server, boolean on) {
-		if (on ? !servers.add(server) : !servers.remove(server)) return;
+		if (on ? !servers.add(server + TERMS) : !servers.remove(server + TERMS)) return;
 		try {
 			Files.createDirectories(file.getParent());
 			Files.writeString(file, GSON.toJson(servers));

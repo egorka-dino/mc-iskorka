@@ -8,6 +8,7 @@ import dev.iskorka.Talk;
 import dev.iskorka.shared.ai.ApiKey;
 import dev.iskorka.shared.ai.Ledger;
 import dev.iskorka.shared.ai.Role;
+import dev.iskorka.shared.memory.Memories;
 import dev.iskorka.shared.net.Wire;
 import dev.iskorka.world.WorldBackup;
 import java.io.IOException;
@@ -40,6 +41,8 @@ public final class SharedServer {
 
 	private final Desk desk;
 	private final Hub hub;
+	/** null — выключена в настройках: файлы не читаются и не пишутся. */
+	private final Memories memory;
 
 	private SharedServer(MinecraftServer server, Options options, ApiKey key) throws IOException {
 		Path dir = server.getServerDirectory().toAbsolutePath().normalize().resolve("iskorka-server");
@@ -47,8 +50,9 @@ public final class SharedServer {
 		Ledger ledger = new Ledger(dir.resolve("spend.json"), Double.parseDouble(options.text("daily_limit_usd")), Double.parseDouble(options.text("player_daily_limit_usd")), LocalDate::now);
 		if (ledger.problem() != null) IskorkaCore.LOG.error("Искорка: {}", ledger.problem());
 		WorldBackup backup = new WorldBackup(server, dir.resolve("backups"), options.whole("world_copy_max_mb") * 1_048_576L);
-		desk = new Desk(server, Roles.of(options), backup, text -> server.getPlayerList().broadcastSystemMessage(Talk.says(text), false));
-		hub = new Hub(server, desk, options, key, ledger, id(dir.resolve("server-id")));
+		memory = options.flag("long_memory") ? new Memories(dir.resolve("memory"), WorldBackup.world(server), options.whole("memory_player_kb") * 1024L, options.whole("memory_total_mb") * 1_048_576L) : null;
+		desk = new Desk(server, Roles.of(options), backup, memory, text -> server.getPlayerList().broadcastSystemMessage(Talk.says(text), false));
+		hub = new Hub(server, desk, options, key, ledger, memory, id(dir.resolve("server-id")));
 	}
 
 	/** Случайная метка этого сервера: по ней клиент помнит согласие, а OpenAI не узнаёт игроков. */
@@ -65,6 +69,7 @@ public final class SharedServer {
 			if (current == null) return;
 			current.hub.stop();
 			current.desk.stop();
+			if (current.memory != null) current.memory.stop();
 			current = null;
 		});
 		ServerTickEvents.END_SERVER_TICK.register(s -> {

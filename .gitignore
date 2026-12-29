@@ -11,4 +11,5 @@ __pycache__/
 *.class
 .kotlin/
 dist/
+logs/
 tests/audio/**/*.wav

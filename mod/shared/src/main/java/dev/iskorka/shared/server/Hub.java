@@ -14,6 +14,8 @@ import dev.iskorka.shared.ai.Prices;
 import dev.iskorka.shared.ai.Role;
 import dev.iskorka.shared.ai.Thinker;
 import dev.iskorka.shared.audio.Adpcm;
+import dev.iskorka.shared.memory.Memories;
+import dev.iskorka.shared.memory.Place;
 import dev.iskorka.shared.net.Wire;
 import dev.iskorka.tool.Args;
 import dev.iskorka.world.WorldView;
@@ -47,7 +49,6 @@ import net.minecraft.world.phys.Vec3;
  */
 final class Hub implements Mouth.Ears {
 	private static final int TICK_MILLIS = 20;
-	private static final int REMEMBER = 10;
 	private static final int MAX_WAITING = 8;
 	private static final double LEAST_CHAT_USD = 0.02;
 	/** После отказа, который чинит только владелец, столько не стучимся в OpenAI. */
@@ -72,8 +73,12 @@ final class Hub implements Mouth.Ears {
 		final Gate sound = new Gate(60, SOUND_PER_SECOND), small = new Gate(20, 10);
 		final Deque<Task> tasks = new ArrayDeque<>();
 		Task running;
-		boolean building, busyTold;
-		CompletableFuture<String> around;
+		boolean building;
+		/** В открытом разговоре уже прозвучало что-то из памяти: дальше его слышит только этот игрок. */
+		boolean secret;
+		/** Игрок велел что-то забыть, а открытая связь это ещё помнит: на следующую реплику нужна новая. */
+		boolean stale;
+		CompletableFuture<Around> around;
 		String lastState = "";
 
 		Person(UUID id) {
@@ -84,15 +89,29 @@ final class Hub implements Mouth.Ears {
 			return line != null || running != null || !tasks.isEmpty();
 		}
 
+		boolean working() {
+			return running != null || !tasks.isEmpty();
+		}
+
+		/** Велено забыть: начатый разговор тоже. */
+		void forget() {
+			history.clear();
+			did.clear();
+			stale = line != null;
+		}
+
 		void remember(String role, String text) {
-			if (text.isEmpty()) return;
+			if (text.isEmpty() || stale) return;
 			history.add(new String[] {role, text.length() > 400 ? text.substring(0, 400) : text});
-			while (history.size() > REMEMBER) history.poll();
+			while (history.size() > lines) history.poll();
 		}
 	}
 
+	/** Что было вокруг игрока, когда он договорил, и где он был сам. */
+	private record Around(String text, Place place) {}
+
 	/** Просьба; callId — если её передал голос. */
-	private record Task(String request, String text, CompletableFuture<String> around, VoiceLine line, String callId, boolean spoken) {}
+	private record Task(String request, String text, CompletableFuture<Around> around, VoiceLine line, String callId, boolean spoken) {}
 
 	private final MinecraftServer server;
 	private final Desk desk;
@@ -100,12 +119,14 @@ final class Hub implements Mouth.Ears {
 	private final Api api;
 	private final ApiKey key;
 	private final Ledger ledger;
+	/** null — выключена. */
+	private final Memories memory;
 	private final Prices prices;
 	private final Thinker thinker;
 	private final Mouth mouth;
 	private final Body body;
 	private final String serverId;
-	private final int maxDialogs, perMinute, hear;
+	private final int maxDialogs, perMinute, hear, lines;
 	private final ScheduledThreadPoolExecutor thread;
 	private final Executor hub;
 	private final Map<UUID, Person> people = new HashMap<>();
@@ -120,12 +141,13 @@ final class Hub implements Mouth.Ears {
 	private int requests;
 	private volatile BlockPos work;
 
-	Hub(MinecraftServer server, Desk desk, Options options, ApiKey key, Ledger ledger, String serverId) {
+	Hub(MinecraftServer server, Desk desk, Options options, ApiKey key, Ledger ledger, Memories memory, String serverId) {
 		this.server = server;
 		this.desk = desk;
 		this.options = options;
 		this.key = key;
 		this.ledger = ledger;
+		this.memory = memory;
 		this.serverId = serverId;
 		api = new Api(key, serverId);
 		prices = Prices.of(options);
@@ -135,6 +157,7 @@ final class Hub implements Mouth.Ears {
 		maxDialogs = options.whole("max_dialogs");
 		perMinute = options.whole("requests_per_minute");
 		hear = options.whole("hear_distance");
+		lines = options.whole("history_lines");
 		thread = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("iskorka-hub").factory());
 		thread.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
 		thread.setRejectedExecutionHandler((r, x) -> { });
@@ -171,7 +194,7 @@ final class Hub implements Mouth.Ears {
 			o.writeInt(options.whole("max_phrase_seconds"));
 			o.writeFloat(hear);
 		})));
-		p.sendSystemMessage(Talk.says("Привет, " + Brain.nick(name) + "! Я живу на этом сервере. Напиши в чат «Искорка, …»" + (mod ? " или зажми клавишу разговора" : "") + ", и я отвечу. Такие слова уходят в OpenAI."));
+		p.sendSystemMessage(Talk.says("Привет, " + Brain.nick(name) + "! Я живу на этом сервере. Напиши в чат «Искорка, …»" + (mod ? " или зажми клавишу разговора" : "") + ", и я отвечу. Такие слова уходят в OpenAI." + (memory == null ? "" : " Я запоминаю, что ты мне говоришь и о чём просишь. Чтобы стереть, скажи мне: «Искорка, забудь всё».")));
 		Object connection = p.connection;
 		hub.execute(() -> {
 			// Тот же игрок зашёл заново раньше, чем сервер попрощался со старым соединением.
@@ -195,6 +218,7 @@ final class Hub implements Mouth.Ears {
 		p.tasks.clear();
 		mouth.waiting().stream().filter(x -> x.to.equals(p.id)).forEach(mouth::hush);
 		if (p.line != null) p.line.close();
+		if (memory != null) memory.left(p.id);
 	}
 
 	void chat(ServerPlayer from, String text) {
@@ -202,7 +226,7 @@ final class Hub implements Mouth.Ears {
 		String name = from.getGameProfile().name();
 		Role role = desk.role(from);
 		if (role == Role.OFF) return;
-		CompletableFuture<String> around = CompletableFuture.completedFuture(around(from));
+		CompletableFuture<Around> around = CompletableFuture.completedFuture(around(from));
 		hub.execute(() -> {
 			Person p = person(id, name);
 			if (!mayAsk(p, LEAST_CHAT_USD)) return;
@@ -220,7 +244,7 @@ final class Hub implements Mouth.Ears {
 	}
 
 	/** Что видит модель: снимок на тот миг, когда игрок договорил. */
-	private String around(ServerPlayer p) {
+	private Around around(ServerPlayer p) {
 		Role role = desk.role(p);
 		boolean operator = desk.operator(p);
 		StringBuilder s = new StringBuilder(Brain.forPlayer(WorldView.describe(p, 6)));
@@ -229,7 +253,7 @@ final class Hub implements Mouth.Ears {
 		if (!near.isEmpty()) s.append("\nДругие игроки рядом: ").append(String.join(", ", near));
 		List<String> did = operator ? desk.othersDid(p.getUUID()) : List.of();
 		if (!did.isEmpty()) s.append("\nПоследние дела других игроков (их можно отменить через undo с player): ").append(String.join(" | ", did.subList(Math.max(0, did.size() - 6), did.size())));
-		return s.toString();
+		return new Around(s.toString(), Place.of(p));
 	}
 
 	void stop() {
@@ -292,6 +316,7 @@ final class Hub implements Mouth.Ears {
 
 	private void press(Person p) {
 		boolean speaking = p.phrase != null && !p.phrase.over();
+		if (p.stale && p.line != null) p.line.close();
 		if (p.line == null || p.line.over()) {
 			// Коротко нажать, чтобы Искорка замолчала, можно всегда.
 			if (speaking) mouth.hush(p.phrase);
@@ -310,9 +335,10 @@ final class Hub implements Mouth.Ears {
 	private void release(Person p, boolean good) {
 		if (p.line == null || !p.line.talking()) return;
 		// Куда игрок смотрит, важно в миг, когда он договорил: пока модель думает, он уже отвернётся.
-		p.around = CompletableFuture.supplyAsync(() -> spots.get(p.id) instanceof Spot s && server.getPlayerList().getPlayer(p.id) instanceof ServerPlayer now ? around(now) : "игрок вышел", server);
+		p.around = CompletableFuture.supplyAsync(() -> spots.get(p.id) instanceof Spot s && server.getPlayerList().getPlayer(p.id) instanceof ServerPlayer now ? around(now) : new Around("игрок вышел", null), server);
 		try {
 			if (!p.line.release(good)) p.asked.pollLast();
+			else if (memory != null) memory.turn(p.id, p.name);
 		} catch (Ledger.Empty e) {
 			empty(p, e);
 			p.line.close();
@@ -321,18 +347,20 @@ final class Hub implements Mouth.Ears {
 	}
 
 	private VoiceLine line(Person p) {
-		VoiceLine.Setup setup = new VoiceLine.Setup(options.text("model_voice"), options.text("model_transcribe"), options.text("voice"), Brain.voice(Brain.nick(p.name)), options.whole("silence_seconds"));
+		VoiceLine.Setup setup = new VoiceLine.Setup(options.text("model_voice"), options.text("model_transcribe"), options.text("voice"), Brain.voice(Brain.nick(p.name), memory != null), options.whole("silence_seconds"));
 		VoiceLine[] self = new VoiceLine[1];
 		return self[0] = new VoiceLine(api, key, ledger, prices, p.id, setup, List.copyOf(p.history), new VoiceLine.Host() {
 			@Override
 			public void heard(String text) {
 				p.remember("user", text);
+				if (memory != null) memory.heard(p.id, text, p.working());
 				send(p, Wire.write(Wire.HEARD, o -> o.writeUTF(cut(text, 500))));
 			}
 
 			@Override
 			public VoiceLine.Voice voice() {
 				Mouth.Phrase f = p.phrase = mouth.phrase(p.id);
+				f.secret = p.secret;
 				return new VoiceLine.Voice() {
 					@Override
 					public void sound(short[] pcm) {
@@ -362,13 +390,15 @@ final class Hub implements Mouth.Ears {
 			public void said(String text) {
 				if (text.isEmpty()) return;
 				p.remember("assistant", text);
+				if (memory != null) memory.said(p.id, text, p.working());
 				if (p.phrase != null) p.phrase.text = text;
-				say(p.id, text);
+				say(p.id, text, p.secret);
 			}
 
 			@Override
 			public void task(String callId, String request) {
-				if (p.tasks.size() >= 3) p.line.tell(callId, request, Outcome.refused("ещё не закончены прошлые просьбы этого игрока, попроси подождать"));
+				if (memory != null) memory.handedOver(p.id, request);
+				if (p.tasks.size() >= 3) p.line.tell(callId, request, Outcome.failed("Я ещё не закончила прошлые дела. Подожди немножко!"));
 				else ask(p, new Task(Hub.this.request(), request, p.around, self[0], callId, true));
 			}
 
@@ -384,7 +414,11 @@ final class Hub implements Mouth.Ears {
 
 			@Override
 			public void closed() {
-				if (p.line == self[0]) p.line = null;
+				if (p.line == self[0]) {
+					p.line = null;
+					p.secret = p.stale = false;
+					if (memory != null) memory.flush(p.id);
+				}
 				Hub.this.state(p);
 			}
 		}, hub);
@@ -458,7 +492,9 @@ final class Hub implements Mouth.Ears {
 			RuntimeException problem = null;
 			long t0 = System.nanoTime();
 			try {
-				answer = thinker.ask(new Thinker.Ask(p.id, (Role) r[0], (Boolean) r[1], t.text, t.around.get(20, TimeUnit.SECONDS), recent, (tool, args) -> hands(p, t, tool, args), () -> stopped || !spots.containsKey(p.id),
+				Around around = t.around.get(20, TimeUnit.SECONDS);
+				String open = memory == null ? "" : remembered(memory.begin(p.id, p.name, t.request, t.text, around.place), "");
+				answer = thinker.ask(new Thinker.Ask(p.id, (Role) r[0], (Boolean) r[1], t.text, around.text, recent, open, memory != null, (tool, args) -> hands(p, t, tool, args), () -> stopped || !spots.containsKey(p.id),
 					on -> hub.execute(() -> {
 						p.building = on;
 						state(p);
@@ -472,15 +508,42 @@ final class Hub implements Mouth.Ears {
 			}
 			Outcome text = answer;
 			RuntimeException why = problem;
+			// И когда игрок уже вышел: сделанное для него остаётся в его памяти.
+			Memories.End end = memory == null ? Memories.End.NOTHING : remembered(memory.end(p.id, t.request, why instanceof CancellationException ? null : text == null ? "" : text.text(),
+				text != null && text.kind() != Outcome.Kind.FAILED && text.kind() != Outcome.Kind.REFUSED), Memories.End.NOTHING);
 			IskorkaCore.LOG.info("{}: просьба ({}) {} за {} с", p.name, t.spoken ? "голос" : "чат", why == null ? "выполнена" : why instanceof CancellationException ? "прервана, игрок вышел" : "не выполнена", (System.nanoTime() - t0) / 1_000_000_000);
-			hub.execute(() -> finished(p, t, text, why));
+			hub.execute(() -> finished(p, t, text, why, end));
 		}, r -> Thread.ofVirtual().name("iskorka-think").start(r)).exceptionally(e -> {
-			hub.execute(() -> finished(p, t, null, new IllegalStateException("внутренний сбой")));
+			hub.execute(() -> finished(p, t, null, new IllegalStateException("внутренний сбой"), Memories.End.NOTHING));
 			return null;
 		});
 	}
 
+	/** Память — не повод сорвать просьбу. Вызывать из потока, который думает. */
+	private static <T> T remembered(CompletableFuture<T> act, T otherwise) {
+		try {
+			return act.get(15, TimeUnit.SECONDS);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		} catch (ExecutionException | TimeoutException e) {
+			IskorkaCore.LOG.error("Память не ответила: {}", e.toString());
+		}
+		return otherwise;
+	}
+
+	private String memoryTool(Person p, Task t, String tool, JsonObject args) throws InterruptedException {
+		if (memory == null) return "ОТКАЗ: долгой памяти на этом сервере нет, владелец её выключил";
+		try {
+			// Право могли снять, пока она думала.
+			boolean may = CompletableFuture.supplyAsync(() -> server.getPlayerList().getPlayer(p.id) instanceof ServerPlayer now && desk.role(now).may(tool), server).get(20, TimeUnit.SECONDS);
+			return may ? remembered(memory.tool(p.id, t.request, tool, args), "НЕ ВЫШЛО: память сейчас не отвечает") : "ОТКАЗ: у игрока нет на это права";
+		} catch (ExecutionException | TimeoutException e) {
+			return "НЕ ВЫШЛО: память сейчас не отвечает";
+		}
+	}
+
 	private String hands(Person p, Task t, String tool, JsonObject args) throws InterruptedException {
+		if (Memories.TOOLS.contains(tool)) return memoryTool(p, t, tool, args);
 		if (tool.equals("build")) try {
 			work = Args.pos(args, "origin");
 		} catch (RuntimeException e) {
@@ -489,7 +552,9 @@ final class Hub implements Mouth.Ears {
 		try {
 			return CompletableFuture.supplyAsync(() -> desk.use(p.id, tool, args, t.request), server).thenCompose(x -> x).get(175, TimeUnit.SECONDS);
 		} catch (TimeoutException e) {
-			return "НЕ ВЫШЛО: мир занят другими делами и не ответил, результат неизвестен";
+			String unknown = "НЕ ВЫШЛО: мир занят другими делами и не ответил, результат неизвестен";
+			if (memory != null) memory.result(p.id, t.request, tool, args, unknown, false, t.around.join().place);
+			return unknown;
 		} catch (ExecutionException e) {
 			return "НЕ ВЫШЛО: внутренняя ошибка";
 		} finally {
@@ -497,40 +562,53 @@ final class Hub implements Mouth.Ears {
 		}
 	}
 
-	private void finished(Person p, Task t, Outcome answer, RuntimeException why) {
+	private void finished(Person p, Task t, Outcome answer, RuntimeException why, Memories.End end) {
 		p.running = null;
 		p.building = false;
 		if (people.get(p.id) != p) return;
+		if (end.forgot()) p.forget();
+		if (!end.warning().isEmpty()) notice(p, end.warning());
 		if (why != null) {
 			// Голосу ответ на переданную просьбу обязателен, но денег или связи на него может уже не быть.
 			if (t.spoken && p.line != null) p.line.close();
 			fail(p, why);
 		} else {
-			p.did.add("- " + t.text + " → " + (answer.kind() == Outcome.Kind.ANSWER ? "" : answer.kind().title.toLowerCase(java.util.Locale.ROOT) + ": ") + answer.text());
-			while (p.did.size() > 6) p.did.poll();
+			if (!end.forgot()) p.did.add("- " + t.text + " → " + (answer.kind() == Outcome.Kind.ANSWER || answer.kind() == Outcome.Kind.QUESTION ? "" : answer.kind().title.toLowerCase(java.util.Locale.ROOT) + ": ") + answer.text());
+			// Просьба и итог — две реплики.
+			while (p.did.size() > lines / 2 + 1) p.did.poll();
 			if (!t.spoken) {
-				p.remember("user", t.text);
-				p.remember("assistant", answer.text());
-				say(p.id, answer.text());
-				subtitle(answer.text());
-			} else speak(p, t, answer);
+				if (!end.forgot()) {
+					p.remember("user", t.text);
+					p.remember("assistant", answer.text());
+				}
+				write(p, answer.text(), end.used());
+			} else speak(p, t, answer, end);
 		}
 		run(p);
 		state(p);
 	}
 
 	/** Итог голосом. Связь за время долгого дела могла закрыться: тогда открываем новую ради одной фразы. */
-	private void speak(Person p, Task t, Outcome answer) {
+	private void speak(Person p, Task t, Outcome answer, Memories.End end) {
 		try {
 			if (System.nanoTime() < blockedUntil) throw new IllegalStateException();
+			// Эта просьба ждала за «забудь»: прежняя связь ещё помнит то, что велено забыть.
+			if (p.stale && !end.forgot() && p.line != null) p.line.close();
 			if (p.line == null || p.line.over()) p.line = line(p);
+			p.secret |= end.used();
+			if (memory != null) memory.told(p.id);
 			p.line.tell(p.line == t.line ? t.callId : null, t.text, answer);
 		} catch (Ledger.Empty | IllegalStateException e) {
 			// Сказать голосом не на что, но дело сделано: ответ уходит текстом.
 			if (p.line != null) p.line.close();
-			say(p.id, answer.text());
-			subtitle(answer.text());
+			write(p, answer.text(), end.used());
 		}
+	}
+
+	/** Ответ текстом. secret — он построен на памяти игрока, соседям его видеть незачем. */
+	private void write(Person p, String text, boolean secret) {
+		say(p.id, text, secret);
+		if (!secret) subtitle(text);
 	}
 
 	private void fail(Person p, RuntimeException why) {
@@ -577,7 +655,7 @@ final class Hub implements Mouth.Ears {
 			.orElseGet(() -> people.get(last) instanceof Person p && p.active() ? p : people.values().stream().filter(Person::active).findFirst().orElse(people.get(last)));
 		UUID near = with != null && here.containsKey(with.id) ? with.id : here.keySet().stream().findFirst().orElse(null);
 		String label;
-		if (now != null && !now.text.isEmpty()) label = now.text;
+		if (now != null && !now.text.isEmpty() && !now.secret) label = now.text;
 		else if (System.nanoTime() < subtitleUntil) label = subtitle;
 		else label = with == null ? "Искорка" : switch (stage(with)) {
 			case "listening" -> "слушаю: " + Brain.nick(with.name);
@@ -628,13 +706,13 @@ final class Hub implements Mouth.Ears {
 		});
 	}
 
-	/** Ответ в чат: тому, кто просил, и тем, кто стоит рядом с ним. */
-	private void say(UUID to, String text) {
+	/** Ответ в чат: тому, кто просил, и, если это не из его памяти, тем, кто стоит рядом с ним. */
+	private void say(UUID to, String text, boolean secret) {
 		server.execute(() -> {
 			ServerPlayer asker = server.getPlayerList().getPlayer(to);
 			if (asker == null) return;
 			Component line = Talk.says(Brain.nick(asker.getGameProfile().name()), text);
-			for (ServerPlayer p : asker.level().players()) if (p == asker || p.distanceTo(asker) <= hear && desk.role(p) != Role.OFF) p.sendSystemMessage(line);
+			for (ServerPlayer p : asker.level().players()) if (p == asker || !secret && p.distanceTo(asker) <= hear && desk.role(p) != Role.OFF) p.sendSystemMessage(line);
 		});
 	}
 
@@ -665,7 +743,7 @@ final class Hub implements Mouth.Ears {
 	private void eachListener(Mouth.Phrase phrase, Spot asker, Consumer<Person> each) {
 		for (Person p : new ArrayList<>(people.values())) {
 			if (!p.modded || !(spots.get(p.id) instanceof Spot s)) continue;
-			if (p.id.equals(phrase.to) || s.level == asker.level && s.at.distanceTo(asker.at) <= hear) each.accept(p);
+			if (p.id.equals(phrase.to) || !phrase.secret && s.level == asker.level && s.at.distanceTo(asker.at) <= hear) each.accept(p);
 		}
 	}
 
@@ -678,6 +756,7 @@ final class Hub implements Mouth.Ears {
 			if (player != null) s.append(String.format(java.util.Locale.ROOT, "Твой расход сегодня: $%.3f из $%s. ", ledger.spent(player), options.text("player_daily_limit_usd")));
 			if (operator) {
 				s.append(String.format(java.util.Locale.ROOT, "Весь сервер: $%.3f из $%s. Разговоров сейчас: %d, в очереди: %d. ", ledger.spent(), options.text("daily_limit_usd"), busy(), waiting.size()));
+				if (memory != null && memory.problem() != null) s.append("Внимание: ").append(memory.problem()).append(". ");
 				if (ledger.problem() != null) s.append("Внимание: ").append(ledger.problem()).append(". ");
 				if (System.nanoTime() < blockedUntil) s.append("OpenAI отказывает: подробности в журнале сервера. ");
 			}

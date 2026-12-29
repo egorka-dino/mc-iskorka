@@ -5,6 +5,8 @@ import dev.iskorka.IskorkaCore;
 import dev.iskorka.WorldRuntime;
 import dev.iskorka.shared.ai.Brain;
 import dev.iskorka.shared.ai.Role;
+import dev.iskorka.shared.memory.Memories;
+import dev.iskorka.shared.memory.Place;
 import dev.iskorka.tool.WorldTools;
 import dev.iskorka.world.UndoLog;
 import dev.iskorka.world.WorldBackup;
@@ -44,11 +46,14 @@ final class Desk {
 	private final MinecraftServer server;
 	private final Roles roles;
 	private final WorldRuntime world;
+	/** null — выключена. */
+	private final Memories memory;
 	private final Map<UUID, Journal> journals = new LinkedHashMap<>(16, 0.75f, true);
 	private final Deque<Job> queue = new ArrayDeque<>();
 	private Job running;
 
-	Desk(MinecraftServer server, Roles roles, WorldBackup backup, Consumer<String> tell) {
+	Desk(MinecraftServer server, Roles roles, WorldBackup backup, Memories memory, Consumer<String> tell) {
+		this.memory = memory;
 		this.server = server;
 		this.roles = roles;
 		world = new WorldRuntime(server, backup, p -> journal(p).log, tell, new WorldTools.Style(p -> p.level().players(), this::mayTouch, "вернуть её может только владелец сервера", true));
@@ -106,6 +111,8 @@ final class Desk {
 
 	private CompletableFuture<String> start(Job job) {
 		long t0 = System.nanoTime();
+		// До самого дела: после переноса игрок уже в другом месте.
+		Place place = memory != null && server.getPlayerList().getPlayer(job.who) instanceof ServerPlayer p ? Place.of(p) : null;
 		CompletableFuture<String> work;
 		try {
 			// Права смотрим сейчас, а не когда просьба встала в очередь: их могли снять.
@@ -121,7 +128,10 @@ final class Desk {
 			IskorkaCore.LOG.info("{}: {} {} за {} мс", name(job.who), job.tool, e == null ? "готово" : "отказ", (System.nanoTime() - t0) / 1_000_000);
 			if (e != null && !expected) IskorkaCore.LOG.warn("Сбой инструмента {}", job.tool, e);
 			String out = e == null ? text : (e instanceof Denied ? "ОТКАЗ: " : "НЕ ВЫШЛО: ") + (expected && e.getMessage() != null ? e.getMessage() : "внутренняя ошибка");
-			job.done.complete(Brain.forPlayer(out));
+			String said = Brain.forPlayer(out);
+			// До следующего дела: иначе его отмена обогнала бы запись о том, что сделано.
+			if (memory != null) memory.result(job.who, job.request, job.tool, job.args, said, e == null, place);
+			job.done.complete(said);
 			return out;
 		});
 	}
@@ -136,14 +146,22 @@ final class Desk {
 		}
 		CompletableFuture<String> run = world.tools.run(job.tool, p, job.args, job.request);
 		trim();
-		return run;
+		return job.tool.equals("undo") ? undone(job.who, journal(p).log, run) : run;
 	}
 
 	private CompletableFuture<String> undoOther(ServerPlayer p, String name) {
 		if (!operator(p)) throw new Denied("чужие просьбы отменяет только оператор сервера");
-		List<Journal> found = journals.values().stream().filter(j -> j.name[0].equalsIgnoreCase(name)).toList();
+		List<Map.Entry<UUID, Journal>> found = journals.entrySet().stream().filter(j -> j.getValue().name[0].equalsIgnoreCase(name)).toList();
 		if (found.size() != 1) throw new IllegalArgumentException("у игрока " + Brain.nick(name) + " отменять нечего");
-		return found.getFirst().log.undoLast();
+		UndoLog log = found.getFirst().getValue().log;
+		return undone(found.getFirst().getKey(), log, log.undoLast());
+	}
+
+	/** Отменённое помечается в памяти того, кто об этом просил, а не того, кто отменил. */
+	private CompletableFuture<String> undone(UUID whose, UndoLog log, CompletableFuture<String> run) {
+		return run.whenComplete((x, e) -> {
+			if (log.takeUndone() instanceof UndoLog.Undone u && memory != null) memory.undone(whose, u.request(), u.whole());
+		});
 	}
 
 	private void trim() {

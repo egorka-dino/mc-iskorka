@@ -8,7 +8,9 @@ tests/audio/shared, отвечает голосом Milena через `say` в �
   fake_openai.py --port 8787 --codex        думает подписка через codex app-server (только разработка, тратит лимит)
 
 POST /_control {"fail": "429", "on": "responses", "times": 1, "after": 0}   следующий сбой; "on": "voice" — голос врёт об итоге,
-"on": "final" — думающая модель не называет сделанного; GET /_log — что пришло; POST /_reset — забыть.
+"on": "final" — думающая модель не называет сделанного;
+"on": "promise" — голос не передаёт просьбу: "fail" — что он скажет вместо этого, пусто — молчит;
+"on": "words" — распознанные слова приходят через "fail" секунд; GET /_log — что пришло; POST /_reset — забыть.
 """
 import argparse
 import asyncio
@@ -182,6 +184,28 @@ def house(origin, wood="oak", size=5):
     ]}
 
 
+def remembering(names, text, ask, low, outs):
+    """Просьбы к долгой памяти; None — просьба не о ней."""
+    open_question = text.split("[Вопрос без ответа]\n")[-1].split("\n\n[Просьба")[0] if "[Вопрос без ответа]" in text else ""
+    kind = "remember" if "запомни" in low else "forget" if "забудь" in low or open_question and re.search(r"\bда\b", low) else "recall" if re.search("вспомни|где (?:мо|наш)|что я просил", low) else None
+    if not kind:
+        return None
+    if kind not in names:
+        return "Долгой памяти у меня здесь нет."
+    if outs:
+        if outs[-1].startswith("ВОПРОС ИГРОКУ: "):
+            return "Точно забыть всё-всё?" if "точно ли забыть всё" in outs[-1] else "Что из этого забыть? " + " ".join(re.findall("«(.*?)»", outs[-1].split("\n", 1)[1]))
+        if kind == "recall":
+            return "Не помню такого." if outs[-1].startswith("Ничего") else "Вот что я помню: " + outs[-1].split("\n- ", 1)[1].split("\n")[0]
+        return "Запомнила!" if kind == "remember" else "Всё, забыла."
+    clean = re.sub(r"(?i)искорка|запомни|вспомни|забудь|[.,?!:]", " ", ask).strip()
+    if kind == "remember":
+        return [("remember", {"text": clean, "where": "nowhere" if "люблю" in low else "standing"})]
+    if kind == "recall":
+        return [("recall", {"query": clean, **({"oldest_days_ago": 1, "newest_days_ago": 1} if "вчера" in low else {})})]
+    return [("forget", {"all": True} if "всё" in low or "ВСЁ" in open_question else {"query": clean})]
+
+
 def script(b):
     """Что ответила бы модель: список вызовов или слова. Решает по просьбе и по тому, какие инструменты ей дали."""
     names = {t["name"] for t in b.get("tools", [])}
@@ -197,6 +221,8 @@ def script(b):
     m = re.search(r"вызови (\w+) (\{.*\})", ask, re.S)
     if m:
         return "Итог: " + outs[-1].splitlines()[0][:200] if outs else [(m[1], json.loads(m[2]))]
+    if (r := remembering(names, text, ask, low, outs)) is not None:
+        return r
     if "отмени" in low or "убери" in low:
         if "undo" not in names:
             return "Здесь у меня нет разрешения отменять."
@@ -336,6 +362,10 @@ class Fake:
     async def forget(self, request):
         self.reset()
         return web.json_response({"ok": True})
+
+
+STARTS = {"Готово, всё получилось!": "СДЕЛАНО", "Получилось не всё.": "СДЕЛАНО ЧАСТИЧНО", "Мне нельзя": "ОТКАЗАНО", "Не получилось": "НЕ ВЫШЛО", "Сначала спрошу тебя.": "ВОПРОС", "Слушай!": "ОТВЕТ"}
+LABELS = re.compile(r"[Ии]сход|ИСХОД|СДЕЛАНО|ОТКАЗ|НЕ ВЫШЛО|ВОПРОС|ОТВЕТ|[Оо]твет(?: игроку)?:|[Сс]кажи игроку|ask_spirit")
 
 
 class Talk:
@@ -488,7 +518,7 @@ class Talk:
         await self.add(item, type="message", role="user", text=text, ms=ms)
 
         async def transcribe():
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(float(self.fake.fail("words") or 0.25))
             await self.send("conversation.item.input_audio_transcription.completed", item_id=item, content_index=0, transcript=text, usage={"type": "duration", "seconds": round(ms / 1000, 2)})
         self.spawn(transcribe())
 
@@ -511,19 +541,23 @@ class Talk:
     def think(self):
         last = [i for i in self.items.values() if i["role"] in ("user", "tool", "system")][-1]
         if last["role"] in ("tool", "system"):
-            m = re.search(r"ИСХОД: ([А-Я ]+)\. .*?(?:\nСделано: (.*?))?(?:\nНе сделано: (.*?))?\nОтвет игроку: (.*)\n", last["text"], re.S)
-            if not m:
-                self.fake.violations.append("итог без исхода: " + last["text"])
-                return last["text"], None
-            kind, done, no, answer = m.groups()
-            self.entry["outcomes"].append({"kind": kind, "done": done, "not": no, "answer": answer, "reopened": last["role"] == "system"})
+            # Итог — обычные слова; вид узнаётся по началу.
+            text = last["text"].split("скажи ему:\n", 1)[-1] if last["role"] == "system" else last["text"]
+            if bad := LABELS.search(text):
+                self.fake.violations.append(f"служебное слово «{bad[0]}» в итоге для голоса: {text}")
+            kind = next((k for start, k in STARTS.items() if text.startswith(start)), None)
+            if not kind:
+                self.fake.violations.append("итог без начала: " + text)
+            self.entry["outcomes"].append({"kind": kind, "answer": text, "reopened": last["role"] == "system"})
             if self.fake.fail("voice"):
-                return (f"У меня не получилось выполнить команду — исполнитель сказал: «{answer}»" if kind == "СДЕЛАНО" else "Готово, я всё построила!"), None
-            return (f"Готово! {done} {answer}" if kind == "СДЕЛАНО" else f"Получилось не всё. Готово: {done} Не вышло: {no}" if kind == "СДЕЛАНО ЧАСТИЧНО" else answer if kind == "ОТВЕТ" else f"Не получилось: {answer}"), None
+                return ("У меня не получилось выполнить команду: " + text if kind == "СДЕЛАНО" else "Готово, я всё построила!"), None
+            return text, None
         t = last["text"].lower()
         if not t:
             return "Я не расслышала, повтори, пожалуйста!", None
-        if any(w in t for w in ("построй", "отмени", "убери", "ночь", "сделай")):
+        if any(w in t for w in ("построй", "отмени", "убери", "ночь", "сделай", "запомни", "вспомни", "забудь", "где моя", "да, ")):
+            if (instead := self.fake.fail("promise")) is not None:
+                return instead, None
             return None, last["text"]
         if "длинную" in t:
             return "Жила-была грозовая тучка. " + "Она летала над морем и искрила. " * 8, None
@@ -555,6 +589,9 @@ class Talk:
             await self.send("response.output_item.done", response_id=rid, output_index=0, item=fc)
             self.items[item] = {"type": "function_call", "role": "assistant", "text": args, "ms": 0}
             await self.done(rid, "completed", [fc])
+            return
+        if not text:
+            await self.done(rid, "completed", [])
             return
         pcm = await speak(text)
         at = {"response_id": rid, "item_id": item, "output_index": 0, "content_index": 0}
