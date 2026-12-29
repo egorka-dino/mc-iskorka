@@ -1,0 +1,10 @@
+pluginManagement {
+	repositories {
+		maven { url = 'https://maven.fabricmc.net/' }
+		mavenCentral()
+		gradlePluginPortal()
+	}
+}
+rootProject.name = 'iskorka'
+// core — общее ядро, едет внутри обоих jar; shared — «Общая Искорка» для серверов. Корень — «Личная Искорка».
+include 'core', 'shared'

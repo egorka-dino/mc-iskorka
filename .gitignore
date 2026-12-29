@@ -1,0 +1,14 @@
+.DS_Store
+.gradle/
+build/
+run/
+.tools/
+node_modules/
+.venv/
+__pycache__/
+*.log
+.pytest_cache/
+*.class
+.kotlin/
+dist/
+tests/audio/**/*.wav

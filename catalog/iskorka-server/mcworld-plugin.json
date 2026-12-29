@@ -1,0 +1,362 @@
+{
+  "slug": "iskorka-server",
+  "name": "Общая Искорка",
+  "summary": "Голосовая помощница для друзей на сервере",
+  "description": "Искорка летает рядом, отвечает игрокам сервера голосом и в чате и помогает строить. Мод ставит владелец сервера; игроки без мода заходят как обычно и пишут ей в чат. Важно владельцу: по умолчанию любой вошедший игрок может менять мир и выполнять команды через Искорку, на сервере с незнакомыми поставь role_default: talk или build. Для родителей: слова и голос игроков уходят в OpenAI, запросы оплачивает владелец сервера своим ключом API, дневной предел расходов задан в настройках. Отвечает нейросеть; игрокам младше 18 нужно согласие родителей. Неофициальный продукт для Minecraft, не одобрен Mojang и Microsoft и не связан с ними.",
+  "side": "server",
+  "loader": "fabric",
+  "icon": "catalog/iskorka-server/icon.png",
+  "cover": "catalog/iskorka-server/cover.jpg",
+  "gallery": [
+    {
+      "url": "catalog/iskorka-server/gallery/vmeste.jpg",
+      "alt": "Двое игроков и Искорка у домика и башни, которые она построила по их просьбам"
+    },
+    {
+      "url": "catalog/iskorka-server/gallery/postroyki.jpg",
+      "alt": "Домик и каменная башня среди цветов"
+    },
+    {
+      "url": "catalog/iskorka-server/gallery/vecher.jpg",
+      "alt": "Игроки и Искорка на закате"
+    }
+  ],
+  "license": "MIT",
+  "requirements": [
+    "Сервер Fabric",
+    "Ключ OpenAI API владельца сервера, расходы платные",
+    "Для голоса — этот же файл у игрока; без него работает чат"
+  ],
+  "stage": "experimental",
+  "versions": [
+    {
+      "version": "0.1.0",
+      "minecraft": [
+        "26.4",
+        "26.4.1"
+      ],
+      "changelog": "Первый выпуск: голос и чат для нескольких игроков, права по ролям, отмена своего, дневные пределы расходов.",
+      "dependencies": [
+        {
+          "source": "modrinth",
+          "project": "fabric-api",
+          "required": true
+        }
+      ],
+      "config": [
+        {
+          "path": "config/iskorka-server.yaml",
+          "format": "yaml",
+          "title": "Настройки Общей Искорки",
+          "fields": [
+            {
+              "key": "enabled",
+              "type": "boolean",
+              "label": "Искорка включена",
+              "help": "false — Искорки на сервере нет, запросов к OpenAI нет",
+              "default": true
+            },
+            {
+              "key": "openai_api_key",
+              "type": "string",
+              "label": "Ключ OpenAI API",
+              "help": "Ключ владельца сервера с platform.openai.com. Вместо файла можно задать переменную окружения ISKORKA_OPENAI_API_KEY, она главнее. Игрокам ключ не передаётся",
+              "secret": true
+            },
+            {
+              "key": "daily_limit_usd",
+              "type": "number",
+              "label": "Предел расходов в день на весь сервер, $",
+              "help": "Когда он исчерпан, Искорка новых запросов не посылает до полуночи по часам сервера. 0 — не тратить ничего",
+              "default": 1.0,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "player_daily_limit_usd",
+              "type": "number",
+              "label": "Предел расходов в день на одного игрока, $",
+              "help": "Чтобы один игрок не потратил всё. Домик стоит несколько центов, минута разговора — два-три",
+              "default": 0.3,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "role_default",
+              "type": "string",
+              "label": "Что можно обычному игроку",
+              "help": "off — ничего; talk — только разговаривать; build — ещё строить блоками и отменять своё; commands — всё, что умеет Искорка, это почти права оператора. По умолчанию любой вошедший игрок может менять мир и выполнять команды через Искорку; на сервере с незнакомыми поставь talk или build",
+              "default": "commands"
+            },
+            {
+              "key": "role_operators",
+              "type": "string",
+              "label": "Что можно операторам сервера",
+              "help": "Те же значения: off, talk, build, commands. Управлять сервером (stop, op, ban и подобное) Искорка не умеет ни для кого",
+              "default": "commands"
+            },
+            {
+              "key": "builders",
+              "type": "string",
+              "label": "Кому ещё разрешена стройка",
+              "help": "Ники или UUID через запятую. Нужно, если role_default ниже: off или talk",
+              "default": ""
+            },
+            {
+              "key": "commanders",
+              "type": "string",
+              "label": "Кому ещё разрешены команды",
+              "help": "Ники или UUID через запятую. Нужно, если role_default ниже commands. Давай только тем, кому доверил бы права оператора",
+              "default": ""
+            },
+            {
+              "key": "max_dialogs",
+              "type": "integer",
+              "label": "Сколько игроков обслуживать одновременно",
+              "help": "Остальные ждут своей очереди. Говорит Искорка всё равно по одной фразе, и мир меняет по одному делу",
+              "default": 3,
+              "min": 1,
+              "max": 8
+            },
+            {
+              "key": "requests_per_minute",
+              "type": "integer",
+              "label": "Просьб в минуту от одного игрока",
+              "help": "Лишние вежливо отклоняются и ничего не стоят",
+              "default": 6,
+              "min": 1,
+              "max": 60
+            },
+            {
+              "key": "max_phrase_seconds",
+              "type": "integer",
+              "label": "Предел одной фразы, секунд",
+              "help": "Дольше микрофон не слушается: фраза отправляется как есть",
+              "default": 20,
+              "min": 3,
+              "max": 60
+            },
+            {
+              "key": "silence_seconds",
+              "type": "integer",
+              "label": "Секунды до закрытия связи после ответа",
+              "help": "Связь с OpenAI открывается, когда игрок зажал клавишу, и закрывается после ответа. Больше — чуть быстрее следующий ответ",
+              "default": 5,
+              "min": 0,
+              "max": 30
+            },
+            {
+              "key": "hear_distance",
+              "type": "integer",
+              "label": "Как далеко слышно Искорку, блоков",
+              "help": "Столько же видно её ответы в чате. Просивший слышит всегда",
+              "default": 32,
+              "min": 8,
+              "max": 64
+            },
+            {
+              "key": "voice",
+              "type": "string",
+              "label": "Голос",
+              "help": "Голос OpenAI: marin, coral, shimmer, sage, alloy, ash, ballad, echo, verse, cedar",
+              "default": "marin"
+            },
+            {
+              "key": "voice_pitch",
+              "type": "number",
+              "label": "Высота голоса",
+              "help": "1 — голос как есть, больше — выше и детскее; темп речи не меняется",
+              "default": 1.22,
+              "min": 0.7,
+              "max": 1.6
+            },
+            {
+              "key": "max_build_blocks",
+              "type": "integer",
+              "label": "Предел размера постройки",
+              "help": "Сколько блоков можно поставить за одну постройку",
+              "default": 12000,
+              "min": 100,
+              "max": 40000
+            },
+            {
+              "key": "world_copy_max_mb",
+              "type": "integer",
+              "label": "Самый большой мир, который можно копировать, МБ",
+              "help": "Перед тем, что отмена не вернёт, Искорка копирует мир в папку iskorka-server/backups и хранит 5 копий. Мир больше предела не копируется, и такие просьбы не выполняются. 0 — никогда не копировать",
+              "default": 2000,
+              "min": 0,
+              "max": 1000000
+            },
+            {
+              "key": "model_voice",
+              "type": "string",
+              "label": "Модель слуха и речи",
+              "help": "Модель OpenAI Realtime",
+              "default": "gpt-realtime-2.1-mini"
+            },
+            {
+              "key": "model_transcribe",
+              "type": "string",
+              "label": "Модель распознавания",
+              "help": "Показывает игроку, что Искорка расслышала. Оплачивается по минутам",
+              "default": "gpt-transcribe"
+            },
+            {
+              "key": "model_fast",
+              "type": "string",
+              "label": "Модель для простых дел",
+              "help": "Думает над обычными просьбами",
+              "default": "gpt-6.1-terra"
+            },
+            {
+              "key": "model_master",
+              "type": "string",
+              "label": "Модель для сложных дел",
+              "help": "Дома и правила мира; стоит дороже",
+              "default": "gpt-6.2-sol"
+            },
+            {
+              "key": "price_voice_text_in",
+              "type": "number",
+              "label": "Цена: речь, текст на входе",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 0.6,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_voice_text_cached",
+              "type": "number",
+              "label": "Цена: речь, текст из кэша",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 0.06,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_voice_text_out",
+              "type": "number",
+              "label": "Цена: речь, текст на выходе",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 2.4,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_voice_audio_in",
+              "type": "number",
+              "label": "Цена: речь, звук на входе",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 10,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_voice_audio_cached",
+              "type": "number",
+              "label": "Цена: речь, звук из кэша",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 0.3,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_voice_audio_out",
+              "type": "number",
+              "label": "Цена: речь, звук на выходе",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 20,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_transcribe_minute",
+              "type": "number",
+              "label": "Цена: распознавание за минуту",
+              "help": "$ за минуту речи",
+              "default": 0.0045,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_fast_in",
+              "type": "number",
+              "label": "Цена: простые дела, вход",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 1,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_fast_cached",
+              "type": "number",
+              "label": "Цена: простые дела, кэш",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 0.05,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_fast_cache_write",
+              "type": "number",
+              "label": "Цена: простые дела, запись в кэш",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 1.25,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_fast_out",
+              "type": "number",
+              "label": "Цена: простые дела, выход",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 5,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_master_in",
+              "type": "number",
+              "label": "Цена: сложные дела, вход",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 2,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_master_cached",
+              "type": "number",
+              "label": "Цена: сложные дела, кэш",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 0.1,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_master_cache_write",
+              "type": "number",
+              "label": "Цена: сложные дела, запись в кэш",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 2.5,
+              "min": 0,
+              "max": 1000
+            },
+            {
+              "key": "price_master_out",
+              "type": "number",
+              "label": "Цена: сложные дела, выход",
+              "help": "$ за миллион токенов. Поменял модель — проверь цену на developers.openai.com/api/docs/pricing: по этим числам считается расход",
+              "default": 10,
+              "min": 0,
+              "max": 1000
+            }
+          ]
+        }
+      ],
+      "file": {
+        "name": "iskorka-server-0.1.0.jar"
+      }
+    }
+  ]
+}

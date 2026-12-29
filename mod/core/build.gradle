@@ -1,0 +1,27 @@
+// Ядро: инструменты, проверка команд, отмена, копии мира, запись и воспроизведение звука. Отдельный мод внутри jar личной
+// и общей Искорки: если у игрока стоят обе, загрузчик возьмёт одно ядро, а не два одинаковых.
+plugins { id 'net.fabricmc.fabric-loom' }
+
+version = rootProject.core_version
+base { archivesName = "iskorka-core" }
+
+loom { splitEnvironmentSourceSets() }
+
+dependencies {
+	minecraft "com.mojang:minecraft:${rootProject.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${rootProject.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_api_version}"
+	testImplementation "net.fabricmc:fabric-loader-junit:${rootProject.loader_version}"
+	testImplementation "org.junit.jupiter:junit-jupiter-params:5.10.0"
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+	filesMatching("fabric.mod.json") { expand "version": version }
+	// Характер, подсказки и описания инструментов одни на всех; мосту личной Искорки они нужны рядом с Python.
+	from("../../bridge/iskorka") {
+		include "prompts.json", "tools.json"
+		into "iskorka-brain"
+	}
+}

@@ -1,0 +1,115 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+loom {
+	splitEnvironmentSourceSets()
+	mods {
+		"iskorka" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+		"iskorka-core" {
+			sourceSet project(':core').sourceSets.main
+			sourceSet project(':core').sourceSets.client
+		}
+	}
+	runs {
+		// Каталоги запуска — внутри проекта, личные установки Minecraft не затрагиваются.
+		server {
+			runDir "../run/server"
+		}
+		client {
+			runDir "../run/client"
+			programArgs "--username", (System.getenv("ISKORKA_OWNER") ?: "Player")
+			programArgs "--quickPlayMultiplayer", "127.0.0.1:" + (System.getenv("ISKORKA_MC_PORT") ?: "25599")
+		}
+		configureEach {
+			vmArg "-Diskorka.bridge=" + file("../run/bridge.json").absolutePath
+			vmArg "-Diskorka.owner=" + (System.getenv("ISKORKA_OWNER") ?: "Player")
+			vmArg "-Diskorka.test=" + (System.getenv("ISKORKA_TEST") ?: "false")
+		}
+	}
+}
+
+sourceSets {
+	// Проверочный мод: управляет игрой в сквозных проверках, в jar Искорки не входит.
+	pilot {
+		compileClasspath += sourceSets.client.compileClasspath
+	}
+}
+
+configurations { prodMods }
+
+evaluationDependsOn(':core')
+
+dependencies {
+	implementation project(':core')
+	clientImplementation rootProject.project(':core').sourceSets.client.output
+	include project(':core')
+	prodMods "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
+	testImplementation "org.junit.jupiter:junit-jupiter-params:5.10.0"
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+	filesMatching("fabric.mod.json") { expand "version": version }
+	from("../docs/config-schema.json")
+	// Мост едет внутри jar и распаковывается при первом включении.
+	from("../bridge") {
+		include "iskorka/*.py", "iskorka/*.json", "requirements.lock"
+		into "iskorka-bridge"
+	}
+}
+
+// Одинаково для ядра, личной и общей Искорки. Одинаковые исходники дают одинаковый jar.
+allprojects {
+	tasks.withType(JavaCompile).configureEach {
+		it.options.release = 25
+		it.options.encoding = 'UTF-8'
+	}
+	tasks.withType(AbstractArchiveTask).configureEach {
+		preserveFileTimestamps = false
+		reproducibleFileOrder = true
+	}
+	tasks.withType(Jar).configureEach { from(rootProject.file('../LICENSE')) }
+	tasks.withType(Test).configureEach { useJUnitPlatform() }
+}
+
+// Готовые команды запуска: игра поднимается напрямую, без процесса Gradle.
+tasks.register('writeLaunch') {
+	dependsOn 'classes', 'clientClasses', 'configureLaunch', 'downloadAssets'
+	outputs.upToDateWhen { false }
+	def out = file("../run/launch")
+	def targets = ['runServer', 'runClient'].collect { tasks.named(it).get() }
+	def specs = targets.collect { t -> [name: t.name, cp: t.classpath, jvm: t, main: t.mainClass] }
+	doLast {
+		out.mkdirs()
+		specs.each { s ->
+			def q = { '"' + it.toString().replace('\\', '\\\\').replace('"', '\\"') + '"' }
+			def lines = s.jvm.allJvmArgs.findAll { !it.startsWith('@') } + ['-cp', s.cp.asPath, s.main.get()] + s.jvm.args + s.jvm.argumentProviders.collectMany { it.asArguments().toList() }
+			new File(out, s.name + '.args').text = lines.collect(q).join('\n') + '\n'
+		}
+	}
+}
+
+base { archivesName = "iskorka" }
+
+tasks.register('pilotJar', Jar) {
+	from sourceSets.pilot.output
+	archiveClassifier = "pilot"
+}
+
+// Настоящий jar в игре без среды разработки: ./gradlew prodClient -Pdir=../run/prod -Pplayer=Player
+tasks.register('prodClient', net.fabricmc.loom.task.prod.ClientProductionRunTask) {
+	mods.from(tasks.named('jar'), tasks.named('pilotJar'), configurations.prodMods)
+	runDir = file(project.findProperty('dir') ?: "../run/prod")
+	jvmArgs.addAll("-Xmx3G", "-Diskorka.test=true")
+	if (project.hasProperty('codex')) jvmArgs.add("-Diskorka.codexCommand=" + project.property('codex'))
+	programArgs.addAll("--username", (project.findProperty('player') ?: "Player").toString())
+}

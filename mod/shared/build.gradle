@@ -1,0 +1,61 @@
+// «Общая Искорка»: серверный мод, он же микрофон и звук у игрока.
+plugins { id 'net.fabricmc.fabric-loom' }
+
+version = rootProject.shared_version
+base { archivesName = "iskorka-server" }
+
+evaluationDependsOn(':core')
+
+loom {
+	splitEnvironmentSourceSets()
+	mods {
+		"iskorka-server" {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+		"iskorka-core" {
+			sourceSet project(':core').sourceSets.main
+			sourceSet project(':core').sourceSets.client
+		}
+	}
+}
+
+sourceSets {
+	// Платная проверка для владельца ключа; в jar не входит.
+	check {
+		compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+		runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+	}
+}
+
+configurations { prodMods }
+
+dependencies {
+	implementation project(':core')
+	clientImplementation rootProject.project(':core').sourceSets.client.output
+	include project(':core')
+	prodMods "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_api_version}"
+	minecraft "com.mojang:minecraft:${rootProject.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${rootProject.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${rootProject.fabric_api_version}"
+	testImplementation "net.fabricmc:fabric-loader-junit:${rootProject.loader_version}"
+	testImplementation "org.junit.jupiter:junit-jupiter-params:5.10.0"
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+	filesMatching("fabric.mod.json") { expand "version": version }
+	from("../../docs/config-schema-server.json")
+}
+
+tasks.register('checkClasspath') {
+	dependsOn 'classes', 'checkClasses', ':core:classes'
+	def cp = sourceSets.check.runtimeClasspath
+	def out = file("../../run/paid-check/classpath")
+	outputs.upToDateWhen { false }
+	doLast {
+		out.parentFile.mkdirs()
+		out.text = cp.asPath
+	}
+}

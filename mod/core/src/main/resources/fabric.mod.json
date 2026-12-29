@@ -1,0 +1,15 @@
+{
+	"schemaVersion": 1,
+	"id": "iskorka-core",
+	"version": "${version}",
+	"name": "Искорка: ядро",
+	"description": "Общая часть личной и общей Искорки. Сама ничего не включает.",
+	"authors": ["egorka-dino"],
+	"contact": { "sources": "https://github.com/egorka-dino/mc-iskorka" },
+	"environment": "*",
+	"license": "MIT",
+	"entrypoints": { "main": ["dev.iskorka.IskorkaCore"] },
+	"mixins": ["iskorka-core.mixins.json", { "config": "iskorka-core.client.mixins.json", "environment": "client" }],
+	"depends": { "fabricloader": ">=0.20.0", "minecraft": "~26.4", "java": ">=25", "fabric-api": "*" },
+	"custom": { "modmenu": { "badges": ["library"] } }
+}

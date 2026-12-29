@@ -1,0 +1,5 @@
+aiortc==1.18.0
+av==19.1.0
+numpy==2.6.0
+pytest==9.2.0
+websockets==17.4

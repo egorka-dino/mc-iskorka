@@ -1,0 +1,17 @@
+{
+	"schemaVersion": 1,
+	"id": "iskorka",
+	"version": "${version}",
+	"name": "Искорка",
+	"description": "Голосовая помощница-Allay: действует в твоём одиночном мире и на серверах от твоего имени. Нужен Codex CLI с входом в ChatGPT. Неофициальный продукт для Minecraft, не одобрен Mojang и Microsoft и не связан с ними.",
+	"authors": ["egorka-dino"],
+	"contact": { "sources": "https://github.com/egorka-dino/mc-iskorka", "issues": "https://github.com/egorka-dino/mc-iskorka/issues" },
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["dev.iskorka.IskorkaMod"],
+		"client": ["dev.iskorka.client.IskorkaClient"]
+	},
+	"mixins": [{ "config": "iskorka.client.mixins.json", "environment": "client" }],
+	"depends": { "fabricloader": ">=0.20.0", "minecraft": "~26.4", "java": ">=25", "fabric-api": "*", "iskorka-core": "*" }
+}

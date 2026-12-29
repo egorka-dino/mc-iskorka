@@ -1,0 +1,16 @@
+{
+	"schemaVersion": 1,
+	"id": "iskorka-server",
+	"version": "${version}",
+	"name": "Общая Искорка",
+	"description": "Голосовая помощница для всех игроков сервера. Ставится на сервер; у игрока тот же файл включает микрофон и голос. Нужен ключ OpenAI API владельца сервера. Неофициальный продукт для Minecraft, не одобрен Mojang и Microsoft и не связан с ними.",
+	"authors": ["egorka-dino"],
+	"contact": { "homepage": "https://github.com/egorka-dino/mc-iskorka-server", "sources": "https://github.com/egorka-dino/mc-iskorka", "issues": "https://github.com/egorka-dino/mc-iskorka/issues" },
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["dev.iskorka.shared.SharedMod"],
+		"client": ["dev.iskorka.shared.client.SharedClient"]
+	},
+	"depends": { "fabricloader": ">=0.20.0", "minecraft": "~26.4", "java": ">=25", "fabric-api": "*", "iskorka-core": "*" }
+}
